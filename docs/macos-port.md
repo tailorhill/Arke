@@ -220,6 +220,11 @@ during the pauses was unrecorded, so the cause of the pauses and the earlier tim
 The next performance step is to capture window visibility, display-link callbacks and main-thread
 traces during a pause.
 
+After rebuilding `4febcca4`, the 100-file headless smoke check passed and the first GUI smoke
+warmup hit a 20-second timeout. A diagnostic retry and a standard rerun with
+`--counts 100 --modes startup --rounds 1 --timeout 20` both displayed all 100 entries and exited
+normally. These smoke checks are outside the timed baseline above.
+
 ## Status log
 
 - 2026-12-19 — Fork and Apple Silicon branch initialized. Repository architecture/readiness inspected and planning docs added. No native build, functional port, performance results, or release yet.
