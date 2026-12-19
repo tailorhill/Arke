@@ -1,6 +1,7 @@
 # Arke macOS (Apple Silicon) — port plan
 
-As of 2026-12-19, the read-only native arm64 browser runs on a physical Mac. This is an unofficial fork of [Koimsurai/Arke](https://github.com/Koimsurai/Arke).
+As of 2026-12-19, the native arm64 browser runs on a physical Mac. It supports initial local file
+operations as described below. This is an unofficial fork of [Koimsurai/Arke](https://github.com/Koimsurai/Arke).
 
 ## Baseline and known porting seams
 
@@ -74,10 +75,118 @@ Each directory service can have two active listing workers. A single pending slo
 navigation and the generation filters stale events. If both workers are blocked in filesystem calls,
 the pending listing waits for one to return.
 
-The slice is read-only. File mutations, native file launch, clipboard files, archive navigation,
-direct server connections, whole-computer indexing, integration helpers and release updates are
-unavailable. The sidebar can browse a mounted volume. Package directories currently open as
-directories, Finder aliases lack special handling, and displayed file timestamps use UTC.
+Native file launch, clipboard files, archive navigation, direct server connections, whole-computer
+indexing, integration helpers and release updates are unavailable. The sidebar can browse a mounted
+volume. Package directories currently open as directories, Finder aliases lack special handling,
+and displayed file timestamps use UTC.
+
+## First local file operations
+
+The existing Explorer actions create directories, create empty files and rename individual items
+on local filesystems. Command+Shift+N creates a folder. The app runs operations on its file-operation
+worker and updates the listing through its existing completion and watching paths.
+
+Darwin pins the parent directory and performs operations relative to that descriptor. The parent
+must be a real local directory. Creation uses exclusive filesystem primitives and rename uses
+`RENAME_EXCL`, so a conflicting directory entry survives a race. A renamed symlink remains a
+symlink, and the filesystem handles case and Unicode normalization. A volume without exclusive
+rename support returns an error. Cancellation is checked before performing the operation.
+
+Copy, move between directories, batch rename, creation from a template, trash, restore and undo
+remain pending. Explorer and Properties still use the shared Windows name validator, which is more
+restrictive than the native backend. The next M2 slice is reference copy and move with metadata
+verification and an exclusive destination commit. Cross-volume removal needs its own failure and
+cancellation tests.
+
+### Native verification of local file operations
+
+Revision `186c8fcf` adds tests for exclusive creation and rename, competition for a destination,
+symbolic links, case and normalization changes on APFS, invalid path components, permission
+denials and cancellation. The GPUI test runs the real macOS shell on a disposable directory. It
+creates a folder with Command+Shift+N, creates a text file from the menu, renames a folder and a
+file, keeps both contents after a hidden-name collision, and verifies that the unsupported
+Move to New Folder command leaves the directory unchanged.
+
+```bash
+cargo fmt --all -- --check
+cargo check --offline --locked --target aarch64-apple-darwin -p arke-app -p arke-platform \
+  --all-targets --features gpui_platform/runtime_shaders
+cargo clippy --offline --locked --target aarch64-apple-darwin -p arke-app -p arke-platform \
+  --all-targets --features gpui_platform/runtime_shaders -- -D warnings
+cargo test --offline --locked --target aarch64-apple-darwin -p arke-platform --lib
+cargo test --offline --locked --target aarch64-apple-darwin -p arke-app --lib \
+  --features gpui_platform/runtime_shaders -- macos_browses_and_mutates_disposable_fixture \
+  macos_shell_refuses_unported_file_operations source_checks tests_commands \
+  background_menu_new_text_file_and_more_options texts::tests::every_text_comes_out_as_written \
+  bench_window::occluded_grid_benchmark_writes_error_and_closes_window --test-threads=4
+cargo test --offline --locked --target aarch64-apple-darwin -p arke-app --lib \
+  --features gpui_platform/runtime_shaders -- --test-threads=4
+```
+
+Formatting, check and strict Clippy passed. The platform run passed 48 tests with six ignored.
+The focused app run passed 49 with five ignored. The full app run passed 1,819, failed 82 and
+ignored 736. The 17 failures absent from the previous broad run all passed in a serial retry.
+The Windows app cross-check stopped at the missing Windows SDK header `assert.h`. Windows and
+Linux CI results for the local revision are pending.
+
+The physical release smoke test ran the arm64-only executable with deployment target 12.0 and SDK
+27.3. In the native window, Command+Shift+N created a folder, the context menu created an empty
+text file, and inline rename changed both a folder name and a text file name. The disposable
+fixture had exactly the expected entries afterward. The existing and renamed files held their
+original contents.
+
+### Reference timings for the first local operations
+
+The physical Mac15,10 with M3 Max, 36 GiB RAM and macOS 27.2.1 (26B131) ran revision `186c8fcf`
+with Rust 1.100.0. The internal case-insensitive APFS volume was on AC power in mode 0, without a
+recorded thermal warning. The synthetic fixture contents match the earlier window runs.
+
+An optimized native harness called the same `arke_platform::macos::file_ops::run` entry point as
+the app with opt-level 3, fat LTO and one codegen unit. Each parent folder had the indicated
+number of existing entries. Ten measured batches after one warmup each ran 100 calls per
+operation. The measurements include the platform call through completion. Fixture creation,
+content validation and test-item cleanup are outside the measured interval. The harness verified
+the bytes after each rename and the original directory entry count after each case. Its peak RSS
+for both cases was 5.92 MiB.
+
+| Existing entries | Create folder median / p95 (µs) | Create empty file median / p95 (µs) | Rename median / p95 (µs) |
+|---:|---:|---:|---:|
+| 10,000 | 57.46 / 89.38 | 52.81 / 85.17 | 63.31 / 100.29 |
+| 100,000 | 55.12 / 79.96 | 51.60 / 77.04 | 58.85 / 90.71 |
+
+```bash
+cargo build --offline --locked --release -p arke-app --bin arke --target aarch64-apple-darwin \
+  --features gpui_platform/runtime_shaders --jobs 8
+python3 tools/bench-macos.py target/aarch64-apple-darwin/release/arke \
+  --counts 10000 100000 --modes list startup scroll scroll-grid --rounds 10 --timeout 60
+python3 tools/bench-macos.py target/aarch64-apple-darwin/release/arke \
+  --counts 100000 --modes startup scroll scroll-grid --rounds 10 --timeout 60
+python3 tools/bench-macos.py target/aarch64-apple-darwin/release/arke \
+  --counts 10000 100000 --modes list --rounds 10 --timeout 60
+```
+
+The app suite started with 57.53 GiB free and load averages of 4.03 / 4.61 / 4.39. It completed
+both headless listing cases and all 10k cases. AppKit visibility loss explicitly interrupted
+the fifth 100k detail-scroll trial and the 100k grid warmup. The follow-up completed all ten
+trials in all three 100k window modes. The scroll modes below had zero intervals over 33.4 ms
+across 12,000 samples. Frame p95 is the median of the per-trial p95 values.
+
+| Files | Process to complete listing median / p95 (ms) | Details frame p95 / max (ms) | Grid frame p95 / max (ms) | Startup peak RSS median / p95 (MiB) |
+|---:|---:|---:|---:|---:|
+| 10,000 | 291.82 / 301.38 | 8.59 / 14.87 | 8.45 / 17.80 | 109.34 / 109.81 |
+| 100,000 | 547.38 / 570.52 | 8.44 / 16.83 | 9.63 / 18.70 | 139.54 / 141.00 |
+
+The 100k process-to-first-frame series was slower than the previous standalone run. A matched
+control paired `186c8fcf` with `4febcca4`, the pre-mutation reference from the earlier
+LaunchServices investigation, alternating their order for ten pairs per size. Their median and
+p95 times from launch request to first draw and complete listing differed by at most 3.1%.
+
+The standalone headless repeat recorded direct list and sort at 19.55 / 24.00 ms for 10k and
+230.55 / 246.50 ms for 100k (median / p95). Peak process RSS p95 was 12.52 and 165.09 MiB.
+DirService p95 exceeded the previous standalone run in both sizes. A same-session headless
+control paired both revisions on the same fixtures, one warmup per revision and ten measured
+pairs per size with alternating order. Direct list, DirService and peak RSS differences stayed
+within 5.5% for both median and p95.
 
 ## Performance protocol
 
@@ -340,3 +449,4 @@ same test filters. Windows/Linux CI remains pending for the local revision.
 - 2026-12-19 — The initial `cargo check -p arke-app --target aarch64-apple-darwin` reached the upstream Windows-only build guard. `ARKE_UNPORTED=1` then reached GPUI's Metal shader build and failed because `xcrun metal` reported a missing Metal Toolchain. Xcode downloaded the component, but `xcrun metal` still reported it missing and Xcode rejected importing the raw asset. `cargo check --offline -p arke-app --target aarch64-apple-darwin --features gpui_platform/runtime_shaders` reached a successful native check without the probe.
 - 2026-12-19 — `9505f947` added the native local browser and repeatable fixtures. Verified the physical ARM64 launch, read-only M1 workflow and the first listing, startup and scroll measurements. `4febcca4` made the unsupported Trash listing explicit and corrected the fixture runner's expectations for grid metrics.
 - 2026-12-19 — `7831774d` traced the directly launched benchmark's AppKit visibility loss and Metal display-link detachment. LaunchServices startup and an explicit occlusion error replaced the unreliable launch path. Both grid fixtures completed all ten measured runs with zero draw intervals over 33.4 ms.
+- 2026-12-19 — `186c8fcf` enabled local folder and empty file creation and single-item rename. Verified exclusive names, permission errors, cancellation, and symlink handling with native and GPUI fixtures. Verified the three operations in the physical arm64 release window and measured their APFS reference timings.
