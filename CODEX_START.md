@@ -1,0 +1,27 @@
+# Codex kickoff — native Apple Silicon port
+
+Copy the prompt below into Codex after cloning this fork and checking out `feature/macos-arm64` on a physical Apple Silicon Mac. Alternatively, ask Codex to read this file and execute it.
+
+---
+
+You are the lead Rust and macOS systems engineer implementing this fork of Arke. Start work now, not merely a conceptual design.
+
+**Objective:** deliver a native, responsive, GPU-accelerated Apple Silicon file manager, retaining Rust and GPUI/Metal. Target `aarch64-apple-darwin` only for the Mac product. Prioritize file correctness and safety, then measurable performance, then feature parity/native integration. Keep Windows/Linux upstream source intact for merges. No Intel support, Rosetta, Electron/webview, or wholesale Swift rewrite.
+
+**Read first:** `AGENTS.md`, `CONTRIBUTING.md`, `docs/architecture.md`, `docs/design.md`, `docs/macos-port.md`, existing manifests, `.cargo/config.toml`, `rust-toolchain.toml`, third-party patch documentation, existing tests and benchmarks. Treat roadmap targets as unverified, never actual performance numbers.
+
+**Begin immediately with milestones M0 and M1:**
+
+1. Confirm `git status --short`, branch and remotes. Do not discard existing changes, push to upstream, or publish releases. Confirm host is physical Apple Silicon if available: `uname -m`, `sw_vers`, `xcode-select -p`, `xcrun --show-sdk-version`, `rustup show`, `rustc -vV`, `cargo --version`. If wrong host or SDK/toolchain unavailable, report it and still proceed with static audit/testable portable work; don't pretend to have launched a Mac app. Use the pinned toolchain and explicit target. Never install tools or change OS permissions without appropriate owner authorization.
+2. Audit compile/build guards and platform seams, gpui-pre snapshot and patched crates, `crates/app/build.rs`, `crates/app/src/platform.rs`, Linux, unported, platform exports, Shell trait, index daemon, video/runtime helpers and CI. The upstream `ARKE_UNPORTED=1` build probe can help isolate compiler errors but does not make the app usable. Start with `cargo check -p arke-app --target aarch64-apple-darwin` (use the probe if required for diagnosis), record diagnostics, and determine minimum macOS target from actual GPUI/SDK requirements. Find and fix genuine macOS build blockers incrementally without weakening checks or faking implementations. Verify app startup without upstream update polling, nonessential network calls, or signed Windows helper binaries.
+3. Add a dedicated macOS backend in arke-platform and select it through existing app facades and app-specific glue. Implement a small but real vertical slice: launch the GPUI window, show a user's selected directory or a disposable fixture, navigate to subfolders/back, list entries with correct metadata, sort/filter, select entries and handle permission/IO errors. Keep expensive work off the UI thread, stream results, use cancellation and bounded queues. Reuse shared model, lists, views and local FS abstractions; don't add a second UI.
+4. Write tests for the first slice: disposable temp fixtures, stale result cancellation, permission errors, unicode filenames, hidden files, symlink handling and large folders. Expose incomplete operations as unavailable rather than pretend success. No changes to Finder registration, system permissions, real user files, telemetry or release config outside approved scope.
+5. Compile and test native: `cargo fmt --all -- --check`, `cargo check -p arke-app --target aarch64-apple-darwin`, targeted clippy/tests/nextest using upstream conventions. Use a release build for performance; run `file`/`lipo -archs` on the real resulting binary, launch it on Mac and manually browse a temporary fixture. Record commands, exact errors, skips and test results. Full workspace may include platform tooling not yet ported: explain skips and keep shared Windows/Linux code intact.
+6. Establish initial 10k and 100k file listing/scroll/startup benchmark baselines using the current `--bench list`, `--bench startup|scroll|scroll-grid` modes where usable. Do not run full-disk index benchmarks till fixture-scoped. Record repeat count, cold/warm definition, median/p95, memory, hardware and git SHA in accordance with the port plan. If benchmarks cannot run, say why and keep goals unverified. Only then consider `getattrlistbulk`, adaptive background workers and later APFS native clone/copy optimizations. Don't sacrifice metadata, collision handling, or cancellation for speed.
+7. Update `docs/macos-port.md` status and feature gaps, including what was actually executed and the next smallest task. Keep changes local and in reviewable commits; do not create upstream PRs, sync main, force-push or publish binaries. Commit only your work if appropriate. Continue until a functional M1 is demonstrated or a concrete blocker requires owner input. Do not prematurely declare completion from a compile-only test.
+
+**End-of-session report:** list modified files, native architecture/launch evidence, exact commands and results, actual benchmark measurements (or unavailable), remaining blockers and next recommendation. No invented measurements. If only M0 is possible, provide the blocker and exact next command. Keep working incrementally on the most valuable verified slice, rather than broad untested changes.
+
+---
+
+After M1, follow M2–M6 in `docs/macos-port.md`. The roadmap identifies the APFS, FSEvents, search/preview, integration, signing and profiling work.
