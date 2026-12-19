@@ -20,12 +20,13 @@ accepted = [
   "Unlicense",
   "Zlib",
 ]
-# Windows' exe and Linux's program (packaging/linux): one file covers both.
+# Windows, Linux and Apple Silicon macOS use the same notices file.
 targets = [
   "x86_64-pc-windows-msvc",
   "aarch64-pc-windows-msvc",
   "x86_64-unknown-linux-gnu",
   "aarch64-unknown-linux-gnu",
+  "aarch64-apple-darwin",
 ]
 # Only what ships in the exe: no build scripts' or tests' dependencies, no workspace crates.
 ignore-build-dependencies = true

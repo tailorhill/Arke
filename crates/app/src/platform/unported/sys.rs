@@ -4,11 +4,15 @@
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitCode};
+#[cfg(any(target_os = "linux", test))]
+use std::process::Child;
+use std::process::{Command, ExitCode};
 #[cfg(not(target_os = "linux"))]
 use std::sync::Arc;
 #[cfg(not(target_os = "linux"))]
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use arke_core::journal::{Cursor, Journal, JournalCallback};
 use arke_core::net::{NetProbe, Reach};
@@ -188,11 +192,11 @@ pub(crate) fn pointer_is_touch_or_pen() -> bool {
 
 /// Re-reads the system's animation and scrollbar settings: none are read here, the widgets keep
 /// their defaults.
-#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn refresh_ui_settings() {}
 
 /// [`refresh_ui_settings`], and the animation setting applied to GPUI, as on Windows.
-#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn sync_ui_settings(cx: &mut gpui::App) {
     refresh_ui_settings();
     cx.set_reduce_motion(!crate::motion::enabled());
@@ -281,7 +285,7 @@ pub(crate) fn background_work_ok() -> bool {
 
 /// The current time, for date filters in global search. The local time zone isn't read here,
 /// so times are UTC.
-#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn clock() -> arke_core::index_query::Clock {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -341,25 +345,25 @@ pub(crate) fn fixed_drive_roots() -> Vec<PathBuf> {
 }
 
 /// The network drives' roots: no drive letters here.
-#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn network_drive_roots() -> Vec<PathBuf> {
     Vec::new()
 }
 
 /// Where file systems are mounted: not known here, so no folder gets thumbnails.
-#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn mount_points() -> Vec<PathBuf> {
     Vec::new()
 }
 
 /// The mount point `path` is on: not known here, so a drag copies between any two folders.
-#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn mount_point_of(_path: &Path) -> Option<PathBuf> {
     None
 }
 
 /// Whether `path` is on the network: not told here, so not.
-#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn is_network_path(_path: &Path) -> bool {
     false
 }
@@ -514,6 +518,10 @@ pub(crate) fn dropped_with_right_button() -> bool {
 /// Runs `f` as the system's file operations need: nothing needs a thread of its own here, so it
 /// runs on this one.
 #[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the Windows file-operation worker can fail to start"
+)]
 pub(crate) fn run_on_file_op_thread<T: Send>(f: impl FnOnce() -> T + Send) -> io::Result<T> {
     Ok(f())
 }
@@ -605,6 +613,7 @@ pub(crate) fn attach_parent_console() -> bool {
 }
 
 /// Ends a helper process with Arke: not arranged here.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn end_with_arke(_child: &Child) {}
 
 /// This process's memory use: not read here.
@@ -640,12 +649,9 @@ impl Crash<'_> {
     }
 
     /// The callers on the stack: none known here.
-    #[cfg_attr(
-        target_os = "linux",
-        expect(
-            clippy::unused_self,
-            reason = "called as Windows' crash, which walks its context"
-        )
+    #[expect(
+        clippy::unused_self,
+        reason = "called as Windows' crash, which walks its context"
     )]
     pub(crate) const fn stack(&self, _max: usize) -> Vec<String> {
         Vec::new()
@@ -683,6 +689,7 @@ pub(crate) fn without_any_console(command: &mut Command) -> &mut Command {
 }
 
 /// `command` starts without a console window: none opens here, it is left as it is.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn without_console(command: &mut Command) -> &mut Command {
     command
 }
@@ -691,7 +698,7 @@ pub(crate) fn without_console(command: &mut Command) -> &mut Command {
 // --video-host` plays nothing.
 
 /// Closes a texture handle a video host gave: none are given here.
-#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
+#[cfg(all(not(target_os = "linux"), test))] // Real handles belong to Windows and Linux.
 pub(crate) fn close_shared_handle(_handle: u64) {}
 
 /// A finer timer for the video host: left as it is here.
@@ -713,12 +720,6 @@ pub(crate) fn ask(_json: &str, _timeout: Duration) -> Asked {
 /// Becomes the resident Arke: not here.
 #[cfg(not(target_os = "linux"))] // Ported: `linux/instance.rs`.
 pub(crate) fn listen() -> Option<Listener> {
-    None
-}
-
-/// The program the process `pid` runs: not read here.
-#[cfg(not(target_os = "linux"))] // Ported: `linux/sys.rs`.
-pub(crate) fn process_exe(_pid: u32) -> Option<PathBuf> {
     None
 }
 

@@ -2240,6 +2240,7 @@ pub(crate) fn default_path() -> Option<PathBuf> {
 
 /// Turns "Open folders in Arke" off in the settings file (for `--restore-explorer`, which runs
 /// without the UI). A missing file counts as off; an unreadable one is left untouched.
+#[cfg(any(windows, target_os = "linux", test))]
 pub(crate) fn turn_off_takeover(path: &Path) -> bool {
     if !path.exists() {
         return true;

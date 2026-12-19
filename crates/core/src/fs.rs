@@ -366,12 +366,33 @@ impl Fs for RealFs {
         // On Windows std::fs::read_dir uses FindFirstFileExW and DirEntry::metadata() reuses
         // the find data, so there is no extra syscall.
         let rd = std::fs::read_dir(path)?;
-        #[cfg(unix)]
-        let rd = inode_ordered(rd);
-        Ok(Box::new(rd.filter_map(|item| match item {
-            Ok(de) => Entry::from_dir_entry(&de).map(Ok),
-            Err(err) => Some(Err(err)),
-        })))
+        #[cfg(target_os = "macos")]
+        {
+            // Metadata is read as each result is requested, so a large folder can emit a
+            // partial snapshot or stop when stale without reading all of its entries first.
+            Ok(Box::new(rd.filter_map(|item| {
+                let result = item.and_then(|entry| {
+                    let name = entry.file_name();
+                    let name = native_entry_name(&name)?;
+                    let meta = entry.metadata()?;
+                    Ok(Entry::from_metadata(name, &meta, || entry.path()))
+                });
+                match result {
+                    // This child can vanish after readdir but before its attributes are read.
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+                    result => Some(result),
+                }
+            })))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            #[cfg(unix)]
+            let rd = inode_ordered(rd);
+            Ok(Box::new(rd.filter_map(|item| match item {
+                Ok(de) => Entry::from_dir_entry(&de).map(Ok),
+                Err(err) => Some(Err(err)),
+            })))
+        }
     }
 
     fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
@@ -382,10 +403,12 @@ impl Fs for RealFs {
     fn stat(&self, path: &Path) -> io::Result<Entry> {
         debug_assert_not_ui_thread("stat", path);
         let meta = std::fs::symlink_metadata(path)?;
-        let name = path
-            .file_name()
-            .map_or_default(|n| n.to_string_lossy().into_owned());
-        Ok(Entry::from_metadata(&name, &meta, || path.to_path_buf()))
+        let name = path.file_name().unwrap_or_default();
+        #[cfg(target_os = "macos")]
+        let name = native_entry_name(name)?;
+        #[cfg(not(target_os = "macos"))]
+        let name = &*name.to_string_lossy();
+        Ok(Entry::from_metadata(name, &meta, || path.to_path_buf()))
     }
 
     #[cfg(windows)]
@@ -494,8 +517,19 @@ impl Fs for RealFs {
     }
 }
 
+/// A lossy name would make the shared browser address a different file on selection.
+#[cfg(target_os = "macos")]
+fn native_entry_name(name: &std::ffi::OsStr) -> io::Result<&str> {
+    name.to_str().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "A file name in this folder cannot be represented as UTF-8",
+        )
+    })
+}
+
 /// Folders with more entries than this are stat'ed in inode order ([`inode_ordered`]).
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 const INODE_ORDER_FROM: usize = 2000;
 
 /// The entries of a big folder (over [`INODE_ORDER_FROM`]) put in inode order before they are
@@ -503,7 +537,7 @@ const INODE_ORDER_FROM: usize = 2000;
 /// it, which on a spinning disk makes listing a big cold folder nearly twice as quick. A small
 /// folder streams as listed. Listing order means nothing anyway (ext4 lists by hash): everything
 /// shown is sorted afterwards.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn inode_ordered(
     mut rd: std::fs::ReadDir,
 ) -> impl Iterator<Item = io::Result<std::fs::DirEntry>> + Send {
@@ -542,6 +576,39 @@ fn forward(on_event: &WatchCallback, res: notify::Result<notify::Event>) {
         Ok(event) => on_event(WatchEvent::Changed(event.paths)),
         Err(_) => on_event(WatchEvent::Rescan),
     }
+}
+
+#[cfg(target_os = "macos")]
+fn forward_macos(
+    on_event: &WatchCallback,
+    mode: notify::RecursiveMode,
+    watched: &Path,
+    requested: &Path,
+    mut res: notify::Result<notify::Event>,
+) {
+    if let Ok(event) = &mut res {
+        // FSEvents cannot pair rename events. A fresh listing resolves case-only and
+        // normalization-only renames without inventing a second entry for the old spelling.
+        if mode == notify::RecursiveMode::NonRecursive
+            && matches!(
+                event.kind,
+                notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+            )
+        {
+            on_event(WatchEvent::Rescan);
+            return;
+        }
+        if watched != requested {
+            for path in &mut event.paths {
+                // FSEvents reports canonical paths, but the service knows the folder by
+                // the requested path, which may have a symlink component such as /var.
+                if let Ok(relative) = path.strip_prefix(watched) {
+                    *path = requested.join(relative);
+                }
+            }
+        }
+    }
+    forward(on_event, res);
 }
 
 /// `ReadDirectoryChangesW` watcher that can report when its directory handle is closed.
@@ -635,11 +702,20 @@ fn arm_watcher(
     if mode == notify::RecursiveMode::Recursive {
         return crate::tree_watch::arm(path, on_event);
     }
-    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        forward(&on_event, res);
-    })
-    .map_err(io::Error::other)?;
-    watcher.watch(path, mode).map_err(io::Error::other)?;
+    #[cfg(target_os = "macos")]
+    let root = path.canonicalize()?;
+    #[cfg(target_os = "macos")]
+    let watch_path = root.as_path();
+    #[cfg(target_os = "macos")]
+    let callback = {
+        let requested = path.to_path_buf();
+        let root = root.clone();
+        move |res| forward_macos(&on_event, mode, &root, &requested, res)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (watch_path, callback) = (path, move |res| forward(&on_event, res));
+    let mut watcher = notify::recommended_watcher(callback).map_err(io::Error::other)?;
+    watcher.watch(watch_path, mode).map_err(io::Error::other)?;
     Ok(Box::new(DirWatch(watcher)))
 }
 
@@ -790,7 +866,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, unix, not(target_os = "macos")))]
 mod inode_order_tests {
     use super::*;
     use std::os::unix::fs::DirEntryExt;
@@ -824,6 +900,103 @@ mod inode_order_tests {
             .map(|item| item.unwrap().ino())
             .collect();
         assert_eq!(streamed, listed);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    use super::*;
+    use std::fs::{self, Permissions};
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    #[test]
+    fn macos_listing_preserves_file_metadata_and_links() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let unicode = root.join("Årsrapport 東京.txt");
+        fs::write(&unicode, b"sample").unwrap();
+        let meta = fs::symlink_metadata(&unicode).unwrap();
+        fs::create_dir(root.join("sub")).unwrap();
+        symlink("sub", root.join("directory-link")).unwrap();
+        symlink("missing", root.join("broken-link")).unwrap();
+        fs::write(root.join(".hidden"), b"").unwrap();
+        let hidden = root.join("flag-hidden");
+        fs::write(&hidden, b"").unwrap();
+        assert!(
+            std::process::Command::new("/usr/bin/chflags")
+                .arg("hidden")
+                .arg(&hidden)
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let rows: Vec<_> = RealFs
+            .read_dir(root)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let row = |name| rows.iter().find(|row| row.name.as_ref() == name).unwrap();
+        assert_eq!(rows.len(), 6);
+        // Use the spelling reported by the filesystem, which can normalize names.
+        let native_unicode = rows.iter().find(|entry| entry.size == 6).unwrap();
+        assert_eq!(
+            fs::read(root.join(&*native_unicode.name)).unwrap(),
+            b"sample"
+        );
+        assert_eq!(native_unicode.modified, meta.modified().ok());
+        assert_eq!(native_unicode.created, meta.created().ok());
+        assert_eq!(native_unicode.kind, EntryKind::File);
+        assert_eq!(row("sub").kind, EntryKind::Dir);
+        assert_eq!(row("directory-link").kind, EntryKind::Link { is_dir: true });
+        assert_eq!(row("broken-link").kind, EntryKind::Link { is_dir: false });
+        assert!(row(".hidden").concealed_with(false, true, false));
+        assert!(row("flag-hidden").concealed_with(false, false, false));
+        assert!(!row("flag-hidden").concealed_with(true, false, false));
+        assert!(RealFs.stat(&hidden).unwrap().is_hidden());
+    }
+
+    #[test]
+    fn macos_listing_reports_permission_denied() {
+        let fixture = tempfile::tempdir().unwrap();
+        let folder = fixture.path().join("denied");
+        fs::create_dir(&folder).unwrap();
+        fs::set_permissions(&folder, Permissions::from_mode(0o000)).unwrap();
+        let listed = RealFs.read_dir(&folder);
+        fs::set_permissions(&folder, Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(listed, Err(err) if err.kind() == io::ErrorKind::PermissionDenied));
+    }
+
+    #[test]
+    fn macos_listing_does_not_alias_unrepresentable_file_names() {
+        let name = std::ffi::OsStr::from_bytes(b"entry-\xff");
+        assert_eq!(
+            native_entry_name(name).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        // A filename that actually contains the replacement character is still distinct.
+        assert_eq!(
+            native_entry_name(std::ffi::OsStr::new("entry-�")).unwrap(),
+            "entry-�"
+        );
+    }
+
+    #[test]
+    fn macos_listing_completes_a_large_folder_with_unique_names() {
+        let fixture = tempfile::tempdir().unwrap();
+        for i in 0..4096 {
+            fs::write(fixture.path().join(format!("file-{i:04}")), b"").unwrap();
+        }
+        let found = RealFs
+            .read_dir(fixture.path())
+            .unwrap()
+            .map(|row| row.map(|entry| entry.name))
+            .collect::<Result<std::collections::BTreeSet<_>, _>>()
+            .unwrap();
+        assert_eq!(found.len(), 4096);
+        assert_eq!(found.first().unwrap().as_ref(), "file-0000");
+        assert_eq!(found.last().unwrap().as_ref(), "file-4095");
     }
 }
 

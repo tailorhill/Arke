@@ -1101,20 +1101,6 @@ fn in_use(path: &Path) -> bool {
     crate::platform::sys::file_in_use(path)
 }
 
-/// HTTP that always fails (WinHTTP unavailable, tests).
-struct NoHttp;
-
-impl arke_remote::dav::Transport for NoHttp {
-    fn send(
-        &self,
-        _: arke_remote::dav::Request<'_>,
-        _: &mut dyn std::io::Write,
-        _: arke_remote::dav::Progress<'_>,
-    ) -> Result<u16, RemoteError> {
-        Err(RemoteError::Server("HTTP is unavailable".into()))
-    }
-}
-
 /// Windows' phones and other devices, or in a `demo-devices` build a made-up one
 /// ([`crate::demo_phone`]).
 fn system_portable() -> Arc<dyn arke_remote::mtp::Portable> {
@@ -1136,7 +1122,7 @@ pub(crate) fn start(
     let transport: Arc<dyn arke_remote::dav::Transport> =
         match crate::platform::sys::webdav_transport() {
             Some(http) => http,
-            None => Arc::new(NoHttp),
+            None => Arc::new(arke_remote::dav::NoHttp),
         };
     let remotes = Remotes::new(arke_remote::RemotesConfig {
         known_hosts,
@@ -1248,7 +1234,7 @@ pub(crate) fn test_remotes() -> Arc<Remotes> {
         known_hosts: None,
         cache_dir: std::env::temp_dir().join(format!("arke-test-remote-{}", std::process::id())),
         secrets: Arc::new(arke_remote::creds::NoSecrets),
-        transport: Arc::new(NoHttp),
+        transport: Arc::new(arke_remote::dav::NoHttp),
         portable: Arc::new(arke_remote::mtp::NoDevices),
     })
 }
@@ -1263,7 +1249,7 @@ pub(crate) fn test_remotes_with(
         known_hosts: None,
         cache_dir,
         secrets: Arc::new(arke_remote::creds::NoSecrets),
-        transport: Arc::new(NoHttp),
+        transport: Arc::new(arke_remote::dav::NoHttp),
         portable,
     })
 }
@@ -1793,6 +1779,9 @@ impl Shell for RemoteShell {
             return (outcome(self.transfer(op, owner, progress)), None);
         }
         self.inner.file_op_settled(op, owner, progress)
+    }
+    fn can_modify_files(&self) -> bool {
+        self.inner.can_modify_files()
     }
     fn refuses(&self, op: &FileOp) -> Option<ShellError> {
         // A phone's paths are off the disk and remote; what the system has, it answers for.
@@ -2631,8 +2620,6 @@ pub(crate) mod tests {
     use super::*;
     use arke_remote::testing_mtp::{FakeDevices, Node};
 
-    const DAY: Duration = Duration::from_hours(24);
-
     /// A phone with two photos in `DCIM`, and the guard of the hub's download cache.
     fn phone() -> (Arc<FakeDevices>, Arc<Remotes>, tempfile::TempDir) {
         let devices = Arc::new(FakeDevices::default());
@@ -2894,15 +2881,19 @@ pub(crate) mod tests {
     }
 
     /// Sets all of a file's times to `when`.
+    #[cfg(any(windows, target_os = "linux"))]
     fn age(path: &Path, when: SystemTime) {
         crate::platform::sys::set_file_times(path, when).unwrap();
     }
 
     /// At start, old staging folders and old downloads go; recent ones, a download open in a
     /// program and folders Arke doesn't make stay (#529).
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     #[cfg_attr(not(windows), ignore = "Windows creation times and sharing modes")]
     fn old_copies_are_pruned_and_recent_or_open_ones_kept() {
+        const DAY: Duration = Duration::from_hours(24);
+
         let dir = tempfile::Builder::new()
             .prefix("arke-prune-test-")
             .tempdir()

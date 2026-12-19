@@ -346,10 +346,11 @@ pub(crate) use super::windows::redirection_guard::{
 // Arke's processes: priority and memory while waiting in the background, and starting helpers
 #[cfg(not(windows))]
 pub(crate) use super::port::sys::{
-    Crash, attach_parent_console, end_with_arke, memory_use, on_crash, process_running,
-    set_background_priority, set_thread_background_priority, wait_for_process, without_any_console,
-    without_console,
+    Crash, attach_parent_console, memory_use, on_crash, process_running, set_background_priority,
+    set_thread_background_priority, wait_for_process, without_any_console,
 };
+#[cfg(all(not(windows), any(target_os = "linux", test)))]
+pub(crate) use super::port::sys::{end_with_arke, without_console};
 #[cfg(windows)]
 pub(crate) use super::windows::process::{
     Crash, allow_foreground, as_background_helper, attach_parent_console, cap_working_set,
@@ -378,8 +379,10 @@ pub(crate) use arke_platform::windows::media_info::media_details as read_media_d
 // Video in Quick Look (#37): closing a closed video's handles (Linux: its ring's descriptor), and
 // on Windows the player `video_host.rs` runs in its helper process with the 1 ms timer it plays
 // by (test builds play with a fake player; Linux plays in a program of its own)
+#[cfg(all(not(windows), any(target_os = "linux", test)))]
+pub(crate) use super::port::sys::close_shared_handle;
 #[cfg(not(windows))]
-pub(crate) use super::port::sys::{close_shared_handle, precise_video_timer};
+pub(crate) use super::port::sys::precise_video_timer;
 #[cfg(all(windows, not(test)))]
 pub(crate) use arke_platform::windows::video::Player as VideoPlayer;
 #[cfg(all(windows, not(test)))]
@@ -392,9 +395,11 @@ pub(crate) use arke_platform::windows::video::{
 };
 
 // Arke's own pipe: the resident process listens on it, later launches send it what to open
+#[cfg(target_os = "linux")]
+pub(crate) use super::port::sys::process_exe;
 #[cfg(not(windows))]
 pub(crate) use super::port::sys::{
-    Listener, ask, listen, process_exe, quit_resident_of, resident_exists, send, serve,
+    Listener, ask, listen, quit_resident_of, resident_exists, send, serve,
 };
 #[cfg(windows)]
 pub(crate) use super::windows::pipe::{

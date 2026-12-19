@@ -76,12 +76,10 @@ media_loaded: {}",
                     self.bench_header(),
                     self.media.read(cx).loaded_count()
                 );
-                if let Some(bench) = &self.bench {
-                    bench.write_report(&header);
+                if let Some(bench) = self.bench.take() {
+                    bench.finish(header, window, cx);
                 }
-                // Close only this window. In background mode the process stays; otherwise closing
-                // the last window exits.
-                window.remove_window();
+                return;
             }
         }
         window.request_animation_frame();

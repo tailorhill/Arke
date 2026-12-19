@@ -1,16 +1,16 @@
-//! `arke [folder] --bench list [--bench-out file]`: list and sort a folder of 100,000 items,
-//! headless, and report the timings and the peak memory. It is the CI performance gate's
+//! `arke [folder] --bench list [--bench-out file]`: list and sort a folder headless and report
+//! timings and peak memory. It is the CI performance gate's
 //! benchmark (`.github/workflows/perf.yml`); no window or GPU is needed.
 //!
-//! - With a folder, that folder is used and filled up to [`ITEMS`] items when it has fewer (so a
-//!   CI job generates it once and every run reuses it). It is never deleted.
-//! - Without one, a fresh folder under `%TEMP%` is used and deleted afterwards.
+//! - macOS requires an existing fixture directory and measures its contents as-is.
+//! - On other platforms, a supplied folder is filled up to [`ITEMS`] items when it has fewer.
+//!   Without one, a fresh folder under `%TEMP%` is used and deleted afterwards.
 //! - The listing and the sort are the ones the app uses: [`RealFs::read_dir`] and
 //!   [`SortSpec::sort`] (Name, ascending, folders first). Settings, logs and the user's folders
 //!   are not touched.
 //! - The `service_` lines are the same folder listed by [`DirService`], as a window does it (the
 //!   hiding rules, the snapshots of a slow folder, the sort keys), and what giving the list up
-//!   again costs: the medians of [`ROUNDS`] listings, after the one above has warmed the cache.
+//!   again costs. The service runs [`ROUNDS`] times after the direct listing warms the cache.
 //! - Output is `key: value` lines, to the launching terminal like `--bench index`, and appended
 //!   to `--bench-out` when given.
 
@@ -34,11 +34,16 @@ const FOLDER_EVERY: usize = 10;
 /// Threads creating the files.
 const WRITERS: usize = 4;
 /// Listings through [`DirService`].
-const ROUNDS: usize = 9;
+const ROUNDS: usize = if cfg!(target_os = "macos") { 11 } else { 9 };
 
 /// Runs the benchmark and returns the process exit code.
 pub(crate) fn run(folder: Option<&Path>, out: Option<&Path>) -> ExitCode {
     console::attach();
+    #[cfg(target_os = "macos")]
+    {
+        let defaults = crate::settings::Settings::default();
+        arke_core::entry::set_hidden_rules(defaults.hide_dotfiles, defaults.show_protected);
+    }
     match measure(folder) {
         Ok(report) => {
             let text = format!(
@@ -77,18 +82,22 @@ struct Report {
     items: usize,
     enumerate: Duration,
     sort: Duration,
-    /// Highest working set of the process, in bytes; `None` when Windows didn't say.
+    /// Highest working set of the process, in bytes, if available.
     peak_working_set: Option<u64>,
     service: ServiceTimes,
 }
 
-/// Medians of [`ROUNDS`] listings through [`DirService`].
+/// Statistics of [`ROUNDS`] listings through [`DirService`].
 #[derive(Debug, Clone, Copy)]
 struct ServiceTimes {
+    items: usize,
     enumerate: Duration,
     sort: Duration,
     /// From the request to the complete listing.
     total: Duration,
+    total_p95: Duration,
+    /// From the request to a snapshot with visible entries, when there are any.
+    first_entries: Option<Duration>,
     /// Dropping the list, as leaving the folder does.
     free: Duration,
 }
@@ -108,15 +117,31 @@ impl Report {
                 .map_or(-1, |b| i64::try_from(b).unwrap_or(-1))
         );
         let service = self.service;
+        let _ = writeln!(s, "service_items: {}", service.items);
         let _ = writeln!(s, "service_enumerate_ms: {:.1}", ms(service.enumerate));
         let _ = writeln!(s, "service_sort_ms: {:.1}", ms(service.sort));
         let _ = writeln!(s, "service_total_ms: {:.1}", ms(service.total));
+        let _ = writeln!(s, "service_total_p95_ms: {:.1}", ms(service.total_p95));
+        let _ = writeln!(
+            s,
+            "service_first_entries_ms: {:.1}",
+            service.first_entries.map_or(-1.0, ms)
+        );
         let _ = writeln!(s, "service_free_ms: {:.1}", ms(service.free));
         s
     }
 }
 
 fn measure(folder: Option<&Path>) -> io::Result<Report> {
+    if cfg!(target_os = "macos") {
+        let dir = folder.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "pass an existing fixture directory to --bench list",
+            )
+        })?;
+        return time_listing(dir);
+    }
     let temp = folder
         .is_none()
         .then(|| std::env::temp_dir().join(format!("arke-bench-list-{}", std::process::id())));
@@ -169,16 +194,33 @@ fn time_service(dir: &Path) -> io::Result<ServiceTimes> {
     };
     // Enumerating, sorting, the whole of it, dropping the list.
     let mut took = [const { Vec::<Duration>::new() }; 4];
+    let mut first_entries = Vec::new();
+    let mut items = None;
     for _ in 0..ROUNDS {
         service.navigate(dir.to_path_buf(), options);
+        let mut first = None;
         loop {
-            match received.recv().map_err(io::Error::other)? {
+            match received
+                .recv_timeout(Duration::from_secs(120))
+                .map_err(io::Error::other)?
+            {
                 IoEvent::Listing {
-                    complete: true,
+                    complete,
                     entries,
                     timing,
                     ..
                 } => {
+                    if !entries.is_empty() {
+                        first.get_or_insert(timing.total);
+                    }
+                    if !complete {
+                        continue;
+                    }
+                    let count = entries.len();
+                    if *items.get_or_insert(count) != count {
+                        return Err(io::Error::other("the fixture changed between listings"));
+                    }
+                    first_entries.extend(first);
                     let started = Instant::now();
                     drop(entries);
                     let free = started.elapsed();
@@ -189,18 +231,31 @@ fn time_service(dir: &Path) -> io::Result<ServiceTimes> {
                     break;
                 }
                 IoEvent::ListFailed { error, .. } => return Err(io::Error::other(error)),
+                IoEvent::IsFile { .. }
+                | IoEvent::InArchive { .. }
+                | IoEvent::FolderShortcut { .. } => {
+                    return Err(io::Error::other(
+                        "the fixture is no longer a local directory",
+                    ));
+                }
                 _ => {}
             }
         }
     }
-    let [enumerate, sort, total, free] = took.map(|mut all| {
-        all.sort_unstable();
-        all[all.len() / 2]
-    });
+    for samples in &mut took {
+        samples.sort_unstable();
+    }
+    let [enumerate, sort, total, free] = took.each_ref().map(|all| all[all.len() / 2]);
+    let totals = &took[2];
+    let total_p95 = totals[(totals.len() * 95).div_ceil(100) - 1];
+    first_entries.sort_unstable();
     Ok(ServiceTimes {
+        items: items.unwrap_or_default(),
         enumerate,
         sort,
         total,
+        total_p95,
+        first_entries: first_entries.get(first_entries.len() / 2).copied(),
         free,
     })
 }
@@ -268,16 +323,40 @@ mod tests {
 
     #[test]
     fn fill_tops_up_and_a_second_call_adds_nothing() {
-        let dir = std::env::temp_dir().join(format!("arke-bench-list-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        fill(&dir, 25).expect("fill");
-        assert_eq!(std::fs::read_dir(&dir).expect("read").count(), 25);
-        fill(&dir, 25).expect("fill again");
-        assert_eq!(std::fs::read_dir(&dir).expect("read").count(), 25);
-        let report = time_listing(&dir).expect("listing");
+        let fixture = tempfile::tempdir().expect("fixture");
+        let dir = fixture.path();
+        fill(dir, 25).expect("fill");
+        assert_eq!(std::fs::read_dir(dir).expect("read").count(), 25);
+        fill(dir, 25).expect("fill again");
+        assert_eq!(std::fs::read_dir(dir).expect("read").count(), 25);
+        let report = time_listing(dir).expect("listing");
         assert_eq!(report.items, 25);
         assert!(report.body().contains("items: 25\n"));
         assert!(report.body().contains("service_total_ms: "));
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(report.service.items, 25);
+        assert!(report.service.first_entries.is_some());
+        assert!(report.service.total_p95 >= report.service.total);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn measure_uses_an_existing_fixture_without_writing() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        let dir = fixture.path();
+        let file = dir.join("existing");
+        std::fs::write(&file, b"sample").expect("write fixture file");
+        assert_eq!(measure(Some(dir)).expect("listing").items, 1);
+        assert_eq!(std::fs::read_dir(dir).expect("read fixture").count(), 1);
+        assert_eq!(std::fs::read(file).expect("fixture content"), b"sample");
+        let missing = dir.join("missing");
+        assert_eq!(
+            measure(Some(&missing)).expect_err("missing fixture").kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(!missing.exists());
+        assert_eq!(
+            measure(None).expect_err("explicit fixture required").kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 }

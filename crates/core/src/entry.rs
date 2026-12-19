@@ -19,7 +19,7 @@ pub struct Entry {
     pub modified: Option<SystemTime>,
     /// Creation time. Comes with the listing; other sources (search results) may not have it.
     pub created: Option<SystemTime>,
-    /// Windows `FILE_ATTRIBUTE_*` bits; 0 on other platforms.
+    /// Windows `FILE_ATTRIBUTE_*` bits; the hidden bit also represents `UF_HIDDEN` on macOS.
     pub attributes: u32,
     /// Unix `st_mode`, file type bits included, so a file whose permissions are all off still has
     /// one; 0 where there is none (Windows, search results, archives).
@@ -508,7 +508,17 @@ fn attributes_of(meta: &std::fs::Metadata) -> u32 {
     meta.file_attributes()
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn attributes_of(meta: &std::fs::Metadata) -> u32 {
+    use std::os::macos::fs::MetadataExt as _;
+    if meta.st_flags() & libc::UF_HIDDEN != 0 {
+        FILE_ATTRIBUTE_HIDDEN
+    } else {
+        0
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn attributes_of(_meta: &std::fs::Metadata) -> u32 {
     0
 }

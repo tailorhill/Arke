@@ -203,8 +203,8 @@ use crate::window_place::use_mica;
 use arke_core::takeover::Target;
 
 /// Single binary: `arke --indexd <command>` is the background service (arke-indexd) and opens no
-/// window.
-#[cfg(any(windows, target_os = "linux"))]
+/// window on the systems that support it.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) const INDEXD_ARG: &str = "--indexd";
 
 /// Runs Arke with this process's command line: what `arke.exe` does (its `main` only calls
@@ -224,6 +224,10 @@ pub fn run() -> std::process::ExitCode {
     #[cfg(any(windows, target_os = "linux"))]
     if args.get(1).map(String::as_str) == Some(INDEXD_ARG) {
         return arke_indexd::cli::run(args[2..].to_vec(), Some(INDEXD_ARG));
+    }
+    #[cfg(target_os = "macos")]
+    if matches!(args.get(1).map(String::as_str), Some(INDEXD_ARG | "--api")) {
+        return cli_error("The index service and integration API are unavailable on macOS.");
     }
     // Before app_main: no log file (it would hold %LOCALAPPDATA%\Arke open), residency or window.
     #[cfg(windows)]
@@ -260,9 +264,16 @@ pub fn run() -> std::process::ExitCode {
         return code;
     }
     let mut args = parse_args();
+    if cfg!(target_os = "macos")
+        && let Err(message) = local_launch(&mut args)
+    {
+        return cli_error(message);
+    }
     // As the folder handler the shell hands over every folder, virtual ones included: what Arke
     // can't show goes to Explorer right away, before anything is initialized.
-    if let Some(target) = args.path.as_deref().and_then(Path::to_str) {
+    if !cfg!(target_os = "macos")
+        && let Some(target) = args.path.as_deref().and_then(Path::to_str)
+    {
         // A Linux desktop hands its file manager GIO's URIs too (`trash:///`, `sftp://`).
         #[cfg(target_os = "linux")]
         let route = arke_core::takeover::route_desktop_uri(target)
@@ -319,6 +330,33 @@ pub fn run() -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
+fn cli_error(message: &str) -> std::process::ExitCode {
+    bench_index::console::stderr(&format!("error: {message}\n"));
+    std::process::ExitCode::FAILURE
+}
+
+fn local_launch(args: &mut Args) -> Result<(), &'static str> {
+    if args.bench == Some(BenchArg::Index) {
+        return Err("The index benchmark is unavailable on macOS.");
+    }
+    if args.background
+        || args.embedding
+        || args.quit
+        || args.restore_explorer
+        || args.search.is_some()
+    {
+        return Err("This macOS build supports foreground local-folder browsing.");
+    }
+    if args.path.as_deref().is_some_and(arke_core::site::off_disk) {
+        return Err("Choose a local folder for this macOS build.");
+    }
+    if args.bench.is_some() && args.path.is_none() {
+        return Err("Supply a disposable fixture folder for the benchmark.");
+    }
+    args.resident = false;
+    Ok(())
+}
+
 /// The folder handler's `arke.exe` hands what Arke doesn't show to File Explorer, unless it keeps
 /// coming back ([`open_request::hand_back`], #913): then nothing more is started, and that is
 /// logged once.
@@ -342,11 +380,13 @@ fn hand_to_explorer(target: &str) {
     reason = "Startup order (args, handoff to the resident process, window, settings-driven pieces) reads best top to bottom in one place"
 )]
 fn app_main(mut args: Args) {
-    if run_shell_host() || run_thumb_host() || run_video_host() {
-        return;
+    if !cfg!(target_os = "macos") {
+        if run_shell_host() || run_thumb_host() || run_video_host() {
+            return;
+        }
+        // Launched by the old version (auto-update): wait for it to exit before taking over residency.
+        update::wait_for_previous(&text_args());
     }
-    // Launched by the old version (auto-update): wait for it to exit before taking over residency.
-    update::wait_for_previous(&text_args());
     let started_at = Instant::now();
     // A launch in the background opens no window; any it opens later is no cold start.
     if !args.background {
@@ -376,7 +416,9 @@ fn app_main(mut args: Args) {
     {
         args.path = Some(abs);
     }
-    args.path = args.path.take().map(open_request::into_archive);
+    if !cfg!(target_os = "macos") {
+        args.path = args.path.take().map(open_request::into_archive);
+    }
 
     // `arke --quit` (the installer before it replaces the exe): returns once the resident Arke is
     // gone, so its files are free.
@@ -469,7 +511,10 @@ fn app_main(mut args: Args) {
             // with it; failing that, a window here without residency.
             outcome if elevated => {
                 // Closes the pipe first, so the new copy can become the resident Arke.
+                #[cfg(any(windows, target_os = "linux"))]
                 drop(outcome);
+                #[cfg(not(any(windows, target_os = "linux")))]
+                let _ = outcome;
                 if !relaunch_tried && platform::sys::start_unelevated(admin) {
                     crashlog::flush(Duration::from_millis(200));
                     return;
@@ -590,31 +635,40 @@ fn app_main(mut args: Args) {
             cx,
         );
         follow_language_setting(&store, cx);
-        follow_update_route(&store, cx);
-        let remotes = remote_shell::start(&store, cx);
         let system: Arc<dyn shell::Shell> = Arc::new(SystemShell);
-        let archives = remote_shell::start_archives(Arc::clone(&system), &remotes, cx);
-        let files = arke_remote::RoutingFs::new(Arc::new(RealFs), Arc::clone(&remotes));
-        let shell = remote_shell::RemoteShell::new(system, Arc::clone(&remotes));
-        let listed = Arc::clone(&archives);
-        let services = Services {
-            fs: Arc::new(files.with_archives(listed)),
-            shell: Arc::new(shell.with_archives(archives)),
-            remotes,
+        let services = if cfg!(target_os = "macos") {
+            Services {
+                fs: Arc::new(RealFs),
+                shell: system,
+                remotes: arke_remote::Remotes::offline(paths::remote_cache_dir()),
+            }
+        } else {
+            follow_update_route(&store, cx);
+            let remotes = remote_shell::start(&store, cx);
+            let archives = remote_shell::start_archives(Arc::clone(&system), &remotes, cx);
+            let files = arke_remote::RoutingFs::new(Arc::new(RealFs), Arc::clone(&remotes));
+            let shell = remote_shell::RemoteShell::new(system, Arc::clone(&remotes));
+            let listed = Arc::clone(&archives);
+            Services {
+                fs: Arc::new(files.with_archives(listed)),
+                shell: Arc::new(shell.with_archives(archives)),
+                remotes,
+            }
         };
+        let desktop_integration = !cfg!(target_os = "macos") && bench.is_none();
         // The integration API (`api.rs`): `WM_COPYDATA` to any window, and the resident pipe.
-        let api_queue = start_api(cx, &services);
-        if bench.is_none() {
+        let api_queue = (!cfg!(target_os = "macos")).then(|| start_api(cx, &services));
+        if desktop_integration {
             follow_drive_removals(cx, &services);
         }
-        if resident && bench.is_none() {
+        if resident && desktop_integration {
             install_tray(cx, &services, &store);
             follow_autostart_setting(&store, &services, cx);
             follow_takeover_setting(&store, &services, cx);
             follow_win_e_hook(&store, &services, cx);
         }
         // The key that brings Arke forward from any program (#293); none is set by default.
-        if bench.is_none() {
+        if desktop_integration {
             let services = services.clone();
             global_hotkey::follow(
                 &store,
@@ -625,17 +679,17 @@ fn app_main(mut args: Args) {
         }
         // The shell registration follows the setting in every process that is running, resident
         // or not; only the resident Arke decides whether the folder verbs call it.
-        if bench.is_none() {
+        if desktop_integration {
             platform::takeover::follow_registration(&store, resident, cx);
         }
-        if bench.is_none() {
+        if desktop_integration {
             follow_jump_list(&store, cx);
             follow_menu_learning(&store, cx);
             follow_start_menu_setting(&store, &services, cx);
             follow_pin_identity(&store, &services, cx);
         }
         // Global search: index only when enabled; not during benchmarks.
-        if bench.is_none() {
+        if desktop_integration {
             global_search::GlobalSearch::init(
                 Arc::clone(&services.fs),
                 Arc::clone(&services.shell),
@@ -649,7 +703,7 @@ fn app_main(mut args: Args) {
         // notification area for days). `auto_check` skips a tick that comes too soon after a check.
         // A download that is waiting (from before Windows restarted) waits again; with
         // automatic updates on it goes in when Arke quits (`update_quiet.rs`).
-        if bench.is_none() {
+        if desktop_integration {
             let (pending_tx, pending_rx) = flume::bounded(1);
             explorer::spawn_thread("update-cleanup", move || {
                 let pending = update::clean_up_old();
@@ -683,7 +737,6 @@ fn app_main(mut args: Args) {
             })
             .detach();
         }
-        let benchmarking = bench.is_some();
         finish_first::init(services.clone(), cx);
         quit_with_last_window(resident, cx);
         if !background && bench.is_none() {
@@ -707,14 +760,14 @@ fn app_main(mut args: Args) {
         if let Some(text) = start_search.filter(|_| first_window_opened) {
             search_computer(cx, text);
         }
-        if let Some(listener) = listener {
+        if let (Some(listener), Some(api_queue)) = (listener, api_queue) {
             start_resident_service(cx, listener, services, api_queue);
             resident::watch(cx);
             if background {
                 resident::enter(cx);
             }
         }
-        if !benchmarking {
+        if desktop_integration {
             prewarm_shell_host();
             // What the system drive's Recycle Bin holds, for the first delete (#379).
             platform::sys::warm_up_recycle_bin();

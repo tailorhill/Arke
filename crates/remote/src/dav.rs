@@ -60,6 +60,15 @@ pub trait Transport: Send + Sync + 'static {
     ) -> RemoteResult<u16>;
 }
 
+/// A transport for platforms where remote HTTP is unavailable.
+pub struct NoHttp;
+
+impl Transport for NoHttp {
+    fn send(&self, _: Request<'_>, _: &mut dyn Write, _: Progress<'_>) -> RemoteResult<u16> {
+        Err(RemoteError::Server("HTTP is unavailable".into()))
+    }
+}
+
 /// Characters left as they are in a path segment (RFC 3986 unreserved).
 const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')

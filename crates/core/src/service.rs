@@ -2,8 +2,9 @@
 //! report through `Sink`.
 //!
 //! Each navigation bumps the generation; threads check it in their loops and quit when
-//! stale, without sending results. Every request gets a fresh thread, so an old request
-//! stuck in network I/O never blocks a new one (the stuck thread exits after the OS timeout).
+//! stale, without sending results. macOS allows two concurrent listing workers per service and
+//! keeps only the newest pending request. If both workers are stuck in I/O, the pending request
+//! waits until one returns. Other systems start a fresh thread per request.
 //!
 //! Network locations (when a [`NetProbe`] is set):
 //! - The server is probed while listing; if it is definitely unreachable we fail right away
@@ -21,6 +22,8 @@
 //! list stays current.
 
 mod ahead;
+#[cfg(target_os = "macos")]
+mod list_workers;
 mod watch_hub;
 
 pub use ahead::ListAhead;
@@ -154,6 +157,8 @@ pub struct DirService {
     watch_stop: Arc<Mutex<Option<watch_hub::WatchId>>>,
     /// The listing this service came with, if it began as a [`ListAhead`].
     ahead: Mutex<ahead::Ahead>,
+    #[cfg(target_os = "macos")]
+    list_workers: list_workers::ListWorkers,
     /// How often watch and recheck threads woke up (tests check they don't poll).
     #[cfg(test)]
     wakeups: Arc<std::sync::atomic::AtomicUsize>,
@@ -240,6 +245,8 @@ impl DirService {
             recheck: Arc::default(),
             watch_stop: Arc::default(),
             ahead: Mutex::default(),
+            #[cfg(target_os = "macos")]
+            list_workers: list_workers::ListWorkers::default(),
             #[cfg(test)]
             wakeups: Arc::default(),
         }
@@ -289,25 +296,33 @@ impl DirService {
             outcome: Arc::new(AtomicU8::new(OUTCOME_PENDING)),
         };
         let requested_at = Instant::now();
+        let run = move || {
+            #[cfg(target_os = "macos")]
+            if job.is_stale() {
+                return;
+            }
+            // A bug in background work must not take down the app: a panic becomes a listing
+            // failure.
+            let failed = job.clone();
+            let shown = path.clone();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                job.list_dir(path, opts, requested_at);
+            }));
+            if result.is_err() {
+                failed.send(IoEvent::ListFailed {
+                    generation,
+                    path: shown,
+                    error: t!("io.internal").into_owned(),
+                    kind: FailKind::Other,
+                });
+            }
+        };
+        #[cfg(target_os = "macos")]
+        let spawn = self.list_workers.enqueue(&self.current, generation, run);
+        #[cfg(not(target_os = "macos"))]
         let spawn = std::thread::Builder::new()
             .name(format!("list-{generation}"))
-            .spawn(move || {
-                // A bug in background work must not take down the app: a panic becomes a listing
-                // failure.
-                let failed = job.clone();
-                let shown = path.clone();
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    job.list_dir(path, opts, requested_at);
-                }));
-                if result.is_err() {
-                    failed.send(IoEvent::ListFailed {
-                        generation,
-                        path: shown,
-                        error: t!("io.internal").into_owned(),
-                        kind: FailKind::Other,
-                    });
-                }
-            });
+            .spawn(run);
         if let Err(err) = spawn {
             log::error!("failed to spawn listing thread: {err}");
         }
@@ -330,6 +345,8 @@ impl DirService {
     /// Invalidates all current background work (e.g. when closing the window).
     pub fn cancel(&self) {
         self.current.fetch_add(1, Ordering::AcqRel);
+        #[cfg(target_os = "macos")]
+        self.list_workers.discard_stale(&self.current);
         self.stop_threads();
     }
 
@@ -381,6 +398,10 @@ impl Job {
         self.current.load(Ordering::Acquire) != self.generation
     }
 
+    fn can_watch(&self) -> bool {
+        !self.is_stale() && self.outcome.load(Ordering::Acquire) != OUTCOME_FAILED
+    }
+
     fn send(&self, event: IoEvent) {
         if !self.is_stale() {
             (self.sink)(event);
@@ -421,6 +442,31 @@ impl Job {
             });
         }
         first
+    }
+
+    /// Directory enumeration started, but an item could not be represented or read.
+    #[cfg(target_os = "macos")]
+    fn fail_during_listing(&self, path: PathBuf, err: &std::io::Error, network: bool) {
+        self.outcome.store(OUTCOME_FAILED, Ordering::Release);
+        let id = {
+            let mut stop = self.watch_stop.lock();
+            if self.is_stale() {
+                return;
+            }
+            stop.take()
+        };
+        if let Some(id) = id
+            && let Some(hub) = watch_hub::hub()
+        {
+            let _ = hub.send(watch_hub::Msg::Stop(id));
+        }
+        let (error, kind) = crate::net::describe(err, network);
+        self.send(IoEvent::ListFailed {
+            generation: self.generation,
+            path,
+            error,
+            kind,
+        });
     }
 
     /// Whether `path` is a file (or a link to one) rather than a folder.
@@ -655,7 +701,16 @@ impl Job {
             if i % 512 == 0 && self.is_stale() {
                 return;
             }
-            let Ok(entry) = item else { continue };
+            let entry = match item {
+                Ok(entry) => entry,
+                #[cfg(target_os = "macos")]
+                Err(err) => {
+                    self.fail_during_listing(path, &err, network);
+                    return;
+                }
+                #[cfg(not(target_os = "macos"))]
+                Err(_) => continue,
+            };
             markers |= crate::folder_shortcut::marker(&entry.name);
             if entry.concealed(opts.show_hidden) {
                 hidden_count += 1;
@@ -753,7 +808,7 @@ impl Job {
             // Checked under the lock, so a navigation either sees this watch or runs before the
             // check.
             let mut stop = self.watch_stop.lock();
-            if self.is_stale() {
+            if !self.can_watch() {
                 return;
             }
             *stop = Some(id);
@@ -1004,6 +1059,32 @@ mod tests {
         (svc, events)
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_listing_reports_an_error_reading_child_metadata() {
+        use std::fs::{self, Permissions};
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        fs::write(dir.join("child"), b"").unwrap();
+        // Reading names is allowed. Reading a child's metadata also requires search access.
+        fs::set_permissions(dir, Permissions::from_mode(0o400)).unwrap();
+        let listed = RealFs.read_dir(dir).unwrap().next();
+        let (svc, events) = service(Arc::new(RealFs));
+        let generation = svc.navigate(dir.to_path_buf(), opts(false));
+        let failed = wait_for(&events, Duration::from_secs(5), |e| {
+            matches!(e, IoEvent::ListFailed { generation: found, kind: FailKind::Other, .. }
+                if *found == generation)
+        });
+        fs::set_permissions(dir, Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            matches!(listed, Some(Err(err)) if err.kind() == std::io::ErrorKind::PermissionDenied)
+        );
+        assert!(failed, "the UI gets the listing failure");
+        assert_eq!(complete_listing_of(&events, dir), None);
+    }
+
     fn opts(watch: bool) -> ListOptions {
         ListOptions {
             sort: SortSpec::default(),
@@ -1072,6 +1153,50 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, IoEvent::ListFailed { .. })),
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_listing_workers_coalesce_pending_navigation() {
+        let fs = FakeFs::new();
+        let a = PathBuf::from("/blocked-a");
+        let b = PathBuf::from("/blocked-b");
+        let superseded = PathBuf::from("/superseded");
+        let current = PathBuf::from("/current");
+        for path in [&a, &b, &superseded, &current] {
+            fs.insert_many(path, 3);
+        }
+        let (svc, events) = service(Arc::clone(&fs) as Arc<dyn Fs>);
+        for path in [&a, &b] {
+            fs.hang(path.clone());
+            svc.navigate(path.clone(), opts(false));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while fs.listings_of(path) == 0 {
+                if Instant::now() >= deadline {
+                    fs.release_all();
+                    panic!("a listing worker did not start");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        svc.navigate(superseded.clone(), opts(false));
+        let generation = svc.navigate(current.clone(), opts(false));
+        let while_blocked = fs.read_dir_calls();
+        fs.release(&a);
+        let completed = wait_for(
+            &events,
+            Duration::from_secs(5),
+            |event| matches!(event, IoEvent::Listing { generation: id, complete: true, .. } if *id == generation),
+        );
+        fs.release_all();
+
+        assert_eq!(while_blocked, 2);
+        assert!(completed);
+        assert_eq!(fs.listings_of(&superseded), 0);
+        assert_eq!(complete_listing_of(&events, &current), Some(3));
+        assert_eq!(complete_listing_of(&events, &a), None);
+        assert_eq!(complete_listing_of(&events, &b), None);
     }
 
     /// Test probe: paths starting with `\\` are network locations; the test decides reachability.
@@ -1813,6 +1938,15 @@ mod tests {
         assert!(shows(&events, &["report.txt"]));
         std::thread::sleep(Duration::from_millis(300));
         std::fs::rename(dir.join("report.txt"), dir.join("Report.txt")).unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            assert!(wait_for(&events, Duration::from_secs(5), |e| matches!(
+                e,
+                IoEvent::NeedsRescan { .. }
+            )));
+            // The browser turns the watch's rescan request into a fresh listing.
+            svc.navigate(dir, opts(true));
+        }
         assert!(
             shows(&events, &["Report.txt"]),
             "shown: {:?}",
@@ -1826,6 +1960,13 @@ mod tests {
     fn real_fs_lists_and_watches_temp_dir() {
         let tmp_dir = tempfile::tempdir().unwrap();
         let dir = tmp_dir.path().to_path_buf();
+        #[cfg(target_os = "macos")]
+        let dir = {
+            std::fs::create_dir(dir.join("actual")).unwrap();
+            let alias = dir.join("alias");
+            std::os::unix::fs::symlink("actual", &alias).unwrap();
+            alias
+        };
         for i in 0..20 {
             std::fs::write(dir.join(format!("f{i}.txt")), b"x").unwrap();
         }

@@ -1192,6 +1192,7 @@ pub(super) static ROWS: &[Row] = &[
         "settings.global_search",
         search_page::global_search,
     )
+    .when(|_| !cfg!(target_os = "macos"))
     .words(&["index", "this pc"])
     .holds(on_off!(global_search)),
     Row::new(
@@ -1400,7 +1401,8 @@ pub(super) static ROWS: &[Row] = &[
         "update",
         "update.title",
         about::update,
-    ),
+    )
+    .when(|_| !cfg!(target_os = "macos")),
     Row::new(
         (P::About, G::AboutRows, 20),
         "whats-new",
@@ -1435,7 +1437,7 @@ pub(super) static ROWS: &[Row] = &[
         about::update_route,
     )
     // A package manager owns the update (and its route) when the exe lives in its folder.
-    .when(|_| crate::update::package_manager().is_none()),
+    .when(|_| !cfg!(target_os = "macos") && crate::update::package_manager().is_none()),
     Row::new(
         (P::About, G::AboutAdvanced, 20),
         "settings-file",

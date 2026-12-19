@@ -285,6 +285,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
     let list = Some("FileList");
     let root = Some("Explorer");
     let filter = Some("FilterBar");
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([KeyBinding::new("cmd-down", OpenSelected, list)]);
     cx.bind_keys([
         KeyBinding::new("up", SelectPrev, list),
         KeyBinding::new("down", SelectNext, list),
@@ -1318,6 +1320,9 @@ pub(crate) struct DisplayPrefs {
 
 impl DisplayPrefs {
     fn new(settings: &crate::settings::Settings) -> Self {
+        // A macOS pane can start without the ahead listing that normally sets these rules.
+        #[cfg(target_os = "macos")]
+        arke_core::entry::set_hidden_rules(settings.hide_dotfiles, settings.show_protected);
         Self {
             show_extensions: settings.show_extensions,
             show_checkboxes: settings.show_checkboxes,
@@ -1634,11 +1639,15 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> (flume::Sender<AppEvent>, DirService, SearchService, Task<()>) {
         let (events_tx, events_rx) = flume::unbounded::<AppEvent>();
+        #[cfg(not(target_os = "macos"))]
         let io_tx = events_tx.clone();
-        let fs = Arc::clone(&services.fs);
+        #[cfg(not(target_os = "macos"))]
         let sink: arke_core::service::Sink = Arc::new(move |event| {
             let _ = io_tx.send(AppEvent::Io(event));
         });
+        #[cfg(target_os = "macos")]
+        let sink = Self::listing_sink(cx);
+        let fs = Arc::clone(&services.fs);
         let mut dir_service = match ahead::take(start_path, cx) {
             Some(ahead) => ahead.hand_over(fs, sink),
             None => DirService::new(fs, sink),
@@ -1660,6 +1669,7 @@ impl Explorer {
         // the UI thread.
         let event_loop = cx.spawn(async move |this, cx| {
             // First what came before there was a pane, unless its first frame has it already.
+            #[cfg(not(target_os = "macos"))]
             let _ = this.update(cx, Self::take_ahead);
             while let Ok(event) = events_rx.recv_async().await {
                 if this
@@ -1680,6 +1690,29 @@ impl Explorer {
         }
 
         (events_tx, dir_service, search, event_loop)
+    }
+
+    /// Bounds outstanding listing batches without making the UI wait for other event producers.
+    #[cfg(target_os = "macos")]
+    fn listing_sink(cx: &mut Context<Self>) -> arke_core::service::Sink {
+        let (listed, batches) = flume::bounded::<IoEvent>(4);
+        let event_loop = cx.spawn(async move |this, cx| {
+            let _ = this.update(cx, Self::take_ahead);
+            while let Ok(event) = batches.recv_async().await {
+                if this
+                    .update(cx, |this, cx| this.handle_event(AppEvent::Io(event), cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        // A stalled filesystem call may still hold a sender when GPUI releases the pane.
+        cx.on_release(move |_, _| drop(event_loop)).detach();
+        Arc::new(move |event| {
+            // Listing and watch workers send. Closing the pane drops the receiver.
+            let _ = listed.send(event);
+        })
     }
 
     fn on_settings_changed(&mut self, settings: Entity<SettingsStore>, cx: &mut Context<Self>) {

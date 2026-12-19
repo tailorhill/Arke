@@ -38,6 +38,47 @@ Prioritize M0/M1 before adding all features. Avoid a "stub-only" milestone: once
 
 Use target-confined Rust dependencies, for example libc and objc2 family after validating their actual versions/features/licenses; no unnecessary second UI stack. Conventional layout proposed, adjust to real seams: `crates/platform/src/macos.rs`, `macos/{directory,copy,trash,volumes,watch,thumbnailer}.rs`, app glue `crates/app/src/platform/macos.rs` and index backend under `crates/indexd`. Use `crates/platform/src/paths.rs` to centralize application data under user Library directories (Application Support/Caches/Logs as appropriate). FFI must preserve ownership and lifetime semantics.
 
+## Native development build
+
+Use the pinned Rust 1.100.0 toolchain, full Xcode, and its Metal Toolchain for precompiled shaders.
+The app's build script accepts `aarch64-apple-darwin` directly and stamps macOS builds as development
+builds with an empty release source. The build targets macOS 12.0 by default to match the Metal
+shader target in `gpui-pre-apple` 0.3.14. Runtime compatibility with older supported OS versions
+still needs physical testing.
+
+```bash
+cargo fmt --all -- --check
+cargo check --locked -p arke-app --target aarch64-apple-darwin
+cargo build --locked --release -p arke-app --bin arke --target aarch64-apple-darwin
+file target/aarch64-apple-darwin/release/arke
+lipo -archs target/aarch64-apple-darwin/release/arke
+vtool -show-build target/aarch64-apple-darwin/release/arke
+```
+
+If Xcode cannot invoke its optional Metal compiler, append `--features gpui_platform/runtime_shaders`
+to the Cargo check, test, clippy, and build commands. GPUI then compiles the shaders through Metal at
+application startup. Record the shader mode alongside startup measurements. These are unofficial
+fork builds. [Apple's Metal Toolchain installation instructions](https://developer.apple.com/documentation/xcode/downloading-and-installing-additional-xcode-components)
+
+## First local browsing slice
+
+The Apple Silicon build opens the shared GPUI workspace with a native title bar and Core Text.
+It uses the shared virtualized views and directory service for sorting, filtering, navigation,
+tabs and selection. macOS streams `read_dir` entries with no-follow metadata and recognizes dot
+names and Darwin's hidden flag. A filename outside the shared text model or a metadata permission
+error surfaces as a listing failure. A disappearing child is skipped. The mounted-volume snapshot
+uses the cached Darwin mount table, and the watcher reconciles FSEvents paths with the requested
+directory spelling.
+
+Each directory service can have two active listing workers. A single pending slot holds the latest
+navigation and the generation filters stale events. If both workers are blocked in filesystem calls,
+the pending listing waits for one to return.
+
+The slice is read-only. File mutations, native file launch, clipboard files, archive navigation,
+direct server connections, whole-computer indexing, integration helpers and release updates are
+unavailable. The sidebar can browse a mounted volume. Package directories currently open as
+directories, Finder aliases lack special handling, and displayed file timestamps use UTC.
+
 ## Performance protocol
 
 Performance targets are aspirations, not benchmark results, and apply to a recorded reference machine with internal APFS SSD and fixed fixtures. Establish baseline; revise budgets with owner if not realistic on oldest supported M-series hardware. The goal is to preserve Arke responsiveness and exploit macOS, not match Windows-specific timings on different hardware. Upstream [benchmarks](benchmarks.md) are context, not a Mac baseline.
@@ -71,4 +112,4 @@ Check permission denials, nonexistent/disappearing files, long paths, Unicode no
 ## Status log
 
 - 2026-12-19 — Fork and Apple Silicon branch initialized. Repository architecture/readiness inspected and planning docs added. No native build, functional port, performance results, or release yet.
-- Next: execute M0/M1 via [../CODEX_START.md](../CODEX_START.md), record baseline and any actual blockers.
+- 2026-12-19 — The initial `cargo check -p arke-app --target aarch64-apple-darwin` reached the upstream Windows-only build guard. `ARKE_UNPORTED=1` then reached GPUI's Metal shader build and failed because `xcrun metal` reported a missing Metal Toolchain. Xcode downloaded the component, but `xcrun metal` still reported it missing and Xcode rejected importing the raw asset. `cargo check --offline -p arke-app --target aarch64-apple-darwin --features gpui_platform/runtime_shaders` reached a successful native check without the probe.

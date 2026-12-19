@@ -38,8 +38,8 @@ pub(crate) use crate::platform::types::{
     VolumeInfo, WindowRef, tidy_separators,
 };
 
-/// The system window GPUI draws `window` in, where the platform has one.
 /// A moment on the local wall clock, as each system's [`Shell::format_time_short`] reads it.
+#[cfg(any(windows, target_os = "linux", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WallClock {
     pub(crate) year: i64,
@@ -50,6 +50,7 @@ pub(crate) struct WallClock {
 }
 
 /// The part of a moment [`short_time_text`] asks the system to spell.
+#[cfg(any(windows, target_os = "linux", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RegionalPart {
     /// The time of day.
@@ -64,6 +65,7 @@ pub(crate) enum RegionalPart {
 /// month and day this year, the full date before. `regional` gives the system's own spelling of
 /// a part of `then` where it has one (Windows' regional format, #467); without, 24-hour time and
 /// Arke's dates.
+#[cfg(any(windows, target_os = "linux", test))]
 pub(crate) fn short_time_text(
     then: WallClock,
     now: WallClock,
@@ -225,6 +227,7 @@ pub(crate) fn window_ref(window: &gpui::Window) -> Option<WindowRef> {
 /// `paths` split into the groups that are opened by one call (#747): files in the same folder
 /// with the same `key` (what decides the program they open with: the file type's handler). A
 /// file with no key opens alone. Groups, and the files in them, keep the order of `paths`. Pure.
+#[cfg(any(windows, target_os = "linux", test))]
 pub(crate) fn open_groups<K: Eq>(
     paths: &[PathBuf],
     mut key: impl FnMut(&Path) -> Option<K>,
@@ -465,6 +468,14 @@ pub(crate) enum ShellError {
 }
 
 impl ShellError {
+    pub(crate) fn read_only() -> Self {
+        std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            t!("fail.read_only", name = "Arke").into_owned(),
+        )
+        .into()
+    }
+
     /// Windows has no PDF component (a slimmed-down one answers "Class not registered" when
     /// asked for it): no PDF can be drawn, whatever the file (#1729).
     pub(crate) fn pdf_component_missing(&self) -> bool {
@@ -1232,6 +1243,10 @@ pub(crate) trait Shell: Send + Sync + 'static {
         owner: Option<WindowRef>,
         progress: &std::sync::Arc<OpProgress>,
     ) -> (Result<OpOutcome, ShellError>, Option<Undo>);
+    /// Whether this backend supports file mutations, including Arke's archive commands.
+    fn can_modify_files(&self) -> bool {
+        true
+    }
     /// Why `op` can't be done at all where its items are, said before anything is asked or done:
     /// a phone or other device that doesn't allow it (#737). `None` when nothing stands in the
     /// way. Background thread.

@@ -13,7 +13,6 @@ doctest = false
 [dependencies]
 arke-core.workspace = true
 arke-lang.workspace = true
-arke-remote.workspace = true
 flume.workspace = true
 image.workspace = true
 log.workspace = true
@@ -23,6 +22,10 @@ serde_json.workspace = true
 thiserror.workspace = true
 # The temp folders of `test-support`
 tempfile = { workspace = true, optional = true }
+
+# The Windows and Linux platform transport and device integrations.
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+arke-remote.workspace = true
 
 # The C library: local time and disk space (`linux/time.rs`, `linux/mounts.rs`)
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -45,6 +48,10 @@ ureq.workspace = true
 # chunks written into its PNGs
 md5.workspace = true
 crc32fast.workspace = true
+
+# Cached mount information and resident memory on macOS.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
 
 # Each system's layer is its own module (`windows.rs`, `linux.rs`).
 [target.'cfg(windows)'.dependencies]

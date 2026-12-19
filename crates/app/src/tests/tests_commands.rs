@@ -118,11 +118,12 @@ fn the_list_agrees_with_the_keys_bound_by_default(cx: &mut TestAppContext) {
             let listed: BTreeSet<String> = command
                 .default_keys()
                 .iter()
+                .chain(command.macos_keys())
                 .chain(command.also_keys())
                 .map(|k| (*k).to_owned())
                 .collect();
             assert_eq!(bound, listed, "keys of {}", command.id);
-            for key in command.default_keys() {
+            for key in command.default_keys().iter().chain(command.macos_keys()) {
                 assert_eq!(
                     crate::commands::canonical(key).as_deref(),
                     Some(*key),
@@ -556,7 +557,8 @@ fn backspace_is_recorded_as_a_key(cx: &mut TestAppContext) {
             .bindings_for_action(&crate::explorer::GoUp)
             .map(|b| b.keystrokes()[0].unparse(gpui::OperatingSystem::Windows))
             .collect();
-        assert_eq!(keys, BTreeSet::from(["alt-up".to_owned()]));
+        let command = crate::commands::find("go_up").unwrap();
+        assert_eq!(keys, default_keys(command));
     });
 }
 
@@ -822,8 +824,18 @@ fn shortcuts_reset_one_by_one_or_all_together(cx: &mut TestAppContext) {
             .bindings_for_action(&crate::explorer::Refresh)
             .map(|b| b.keystrokes()[0].unparse(gpui::OperatingSystem::Windows))
             .collect();
-        assert_eq!(keys, BTreeSet::from(["f5".to_owned(), "ctrl-r".to_owned()]));
+        let command = crate::commands::find("refresh").unwrap();
+        assert_eq!(keys, default_keys(command));
     });
+}
+
+fn default_keys(command: &crate::commands::Command) -> BTreeSet<String> {
+    command
+        .default_keys()
+        .iter()
+        .chain(command.macos_keys())
+        .map(|&key| key.to_owned())
+        .collect()
 }
 
 #[gpui::test]

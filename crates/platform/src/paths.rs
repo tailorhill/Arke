@@ -3,11 +3,13 @@
 //!
 //! - **Roaming**: what the user would want on another PC: settings, saved workspaces, the shelf,
 //!   folder views, search history, trusted host keys. `%APPDATA%\Arke` on Windows,
-//!   `$XDG_CONFIG_HOME/arke` (`~/.config/arke`) elsewhere.
+//!   `~/Library/Application Support/Arke` on macOS, `$XDG_CONFIG_HOME/arke` elsewhere.
 //! - **Local**: what belongs to this PC: the log, recycle bin usage records.
-//!   `%LOCALAPPDATA%\Arke` on Windows, `$XDG_STATE_HOME/arke` (`~/.local/state/arke`) elsewhere.
+//!   `%LOCALAPPDATA%\Arke` on Windows, `~/Library/Logs/Arke` on macOS,
+//!   `$XDG_STATE_HOME/arke` elsewhere.
 //! - **Cache**: what Arke rebuilds: the search index, thumbnails, menu pictures, downloaded
-//!   updates. The local folder on Windows, `$XDG_CACHE_HOME/arke` (`~/.cache/arke`) elsewhere.
+//!   updates. The local folder on Windows, `~/Library/Caches/Arke` on macOS,
+//!   `$XDG_CACHE_HOME/arke` elsewhere.
 //! - **Temp** (`%TEMP%\Arke`, `$TMPDIR/arke`): downloads from remote places.
 //!
 //! The variables are read on every call, never cached, so a process started with them pointing at
@@ -28,10 +30,10 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// The folder name under each root.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub const APP_DIR: &str = "Arke";
 /// The folder name under each root.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub const APP_DIR: &str = "arke";
 
 /// The roaming root itself (`%APPDATA%`, `$XDG_CONFIG_HOME`), for what lives outside Arke's
@@ -41,7 +43,11 @@ pub fn roaming_root() -> Option<PathBuf> {
     {
         std::env::var_os("APPDATA").map(PathBuf::from)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        xdg_root("XDG_CONFIG_HOME", "Library/Application Support")
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         xdg_root("XDG_CONFIG_HOME", ".config")
     }
@@ -54,7 +60,11 @@ pub(crate) fn local_root() -> Option<PathBuf> {
     {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        xdg_root("XDG_STATE_HOME", "Library/Logs")
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         xdg_root("XDG_STATE_HOME", ".local/state")
     }
@@ -66,13 +76,17 @@ fn cache_root() -> Option<PathBuf> {
     {
         local_root()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        xdg_root("XDG_CACHE_HOME", "Library/Caches")
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         xdg_root("XDG_CACHE_HOME", ".cache")
     }
 }
 
-/// An XDG base directory: `$var`, or `fallback` in the home folder when it isn't set.
+/// A base directory: the XDG override, or the system's default in the home folder.
 #[cfg(not(windows))]
 fn xdg_root(var: &str, fallback: &str) -> Option<PathBuf> {
     xdg_root_of(std::env::var_os(var), std::env::var_os("HOME"), fallback)

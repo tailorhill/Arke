@@ -3,15 +3,17 @@
 //!
 //! - startup: time from cold start to first frame and to the first fully listed directory, then
 //!   exit.
-//! - scroll: after the listing loads, scroll `SCROLL_STEP` rows per frame to the bottom, recording
-//!   frame intervals and row build time. Every frame rebuilds the visible rows, the worst case for
-//!   a virtualized list.
+//! - scroll: after the listing loads, scroll `SCROLL_STEP` rows per frame, recording frame
+//!   intervals and row build time. Every frame rebuilds the visible rows, the worst case for a
+//!   virtualized list. macOS stops at 300 intervals or the end of the listing.
 //!
 //! Results go to the `--bench-out` file (release builds have no console).
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
+
+use gpui::{App, Window};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BenchMode {
@@ -28,16 +30,19 @@ enum Phase {
     Done,
 }
 
-pub(crate) const SCROLL_STEP: usize = 40;
+pub(crate) const SCROLL_STEP: usize = if cfg!(target_os = "macos") { 30 } else { 40 };
 /// A grid row is about 124px. Two rows per frame is roughly a hard wheel flick and lets thumbnails
 /// load mid-scroll.
 pub(crate) const GRID_SCROLL_STEP: usize = 2;
+const MACOS_SCROLL_FRAME_LIMIT: usize = 300;
 
 pub(crate) struct Bench {
     mode: BenchMode,
     out: Option<PathBuf>,
     phase: Phase,
     last_frame: Option<Instant>,
+    /// First rendering callback with visible entries, including a partial listing.
+    first_entries_frame: Option<Instant>,
     /// Frame intervals (ms) while loading; shows the UI keeps rendering during listing.
     loading_frames: Vec<f64>,
     scroll_frames: Vec<f64>,
@@ -58,6 +63,7 @@ impl Bench {
             out,
             phase: Phase::WaitingListing,
             last_frame: None,
+            first_entries_frame: None,
             loading_frames: Vec::new(),
             scroll_frames: Vec::new(),
             rows_time: Vec::new(),
@@ -78,6 +84,9 @@ impl Bench {
     /// Called once per frame.
     pub(crate) fn on_frame(&mut self, listing_ready: bool, entry_count: usize) -> BenchStep {
         let now = Instant::now();
+        if entry_count != 0 {
+            self.first_entries_frame.get_or_insert(now);
+        }
         if let Some(last) = self.last_frame.replace(now) {
             let ms = (now - last).as_secs_f64() * 1e3;
             match self.phase {
@@ -98,12 +107,11 @@ impl Bench {
                 }
             }
             Phase::Scrolling => {
-                self.scroll_ix += if self.mode == BenchMode::ScrollGrid {
-                    GRID_SCROLL_STEP
-                } else {
-                    SCROLL_STEP
-                };
-                if self.scroll_ix >= entry_count {
+                self.scroll_ix += self.scroll_step();
+                if self.scroll_ix >= entry_count
+                    || (cfg!(target_os = "macos")
+                        && self.scroll_frames.len() >= MACOS_SCROLL_FRAME_LIMIT)
+                {
                     self.phase = Phase::Done;
                     BenchStep::Finish
                 } else {
@@ -114,12 +122,31 @@ impl Bench {
         }
     }
 
+    const fn scroll_step(&self) -> usize {
+        if matches!(self.mode, BenchMode::ScrollGrid) {
+            GRID_SCROLL_STEP
+        } else {
+            SCROLL_STEP
+        }
+    }
+
     pub(crate) fn report(&self, header: &str) -> String {
         let mut s = String::new();
         let _ = writeln!(s, "{header}");
         let _ = writeln!(s, "mode: {:?}", self.mode);
+        let first_entries_unix_ms = self.first_entries_frame.map_or(-1.0, |first| {
+            let now = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default();
+            now.saturating_sub(first.elapsed()).as_secs_f64() * 1e3
+        });
+        let _ = writeln!(s, "first_entries_frame_unix_ms: {first_entries_unix_ms:.1}");
         let _ = writeln!(s, "loading_frames: {}", stats(&self.loading_frames));
         if self.mode != BenchMode::Startup {
+            if cfg!(target_os = "macos") {
+                let _ = writeln!(s, "scroll_frame_limit: {MACOS_SCROLL_FRAME_LIMIT}");
+                let _ = writeln!(s, "scroll_rows_per_step: {}", self.scroll_step());
+            }
             let _ = writeln!(s, "scroll_frames: {}", stats(&self.scroll_frames));
             let over = self.scroll_frames.iter().filter(|&&f| f > 33.4).count();
             let _ = writeln!(s, "scroll_frames_over_33ms: {over}");
@@ -128,22 +155,24 @@ impl Bench {
         s
     }
 
-    pub(crate) fn write_report(&self, header: &str) {
-        let report = self.report(header);
-        log::info!("bench results:\n{report}");
-        if let Some(out) = &self.out {
-            use std::io::Write as _;
-            let file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(out);
-            match file {
-                Ok(mut f) => {
-                    let _ = writeln!(f, "{report}");
-                }
-                Err(err) => log::error!("cannot write {}: {err}", out.display()),
+    /// Writes the report off the main thread and keeps the window alive until it is finished.
+    pub(crate) fn finish(self, header: String, window: &Window, cx: &App) {
+        let report = cx.background_executor().spawn(async move {
+            let report = self.report(&header);
+            log::info!("bench results:\n{report}");
+            if let Some(out) = &self.out
+                && let Err(err) = crate::bench_list::append(out, &format!("{report}\n"))
+            {
+                log::error!("cannot write {}: {err}", out.display());
             }
-        }
+        });
+        window
+            .spawn(cx, async move |cx| {
+                report.await;
+                // Standalone benchmarks exit when their last window closes.
+                let _ = cx.update(|window, _| window.remove_window());
+            })
+            .detach();
     }
 }
 
@@ -163,4 +192,25 @@ fn stats(samples: &[f64]) -> String {
         pct(0.99),
         v[v.len() - 1]
     )
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mac_scroll_modes_record_the_same_number_of_frames() {
+        for (mode, rows) in [(BenchMode::Scroll, 10_000), (BenchMode::ScrollGrid, 1_000)] {
+            let mut bench = Bench::new(mode, None);
+            assert!(matches!(bench.on_frame(true, rows), BenchStep::ScrollTo(0)));
+            for frame in 1..MACOS_SCROLL_FRAME_LIMIT {
+                assert!(matches!(
+                    bench.on_frame(true, rows),
+                    BenchStep::ScrollTo(row) if row == frame * bench.scroll_step()
+                ));
+            }
+            assert!(matches!(bench.on_frame(true, rows), BenchStep::Finish));
+            assert_eq!(bench.scroll_frames.len(), MACOS_SCROLL_FRAME_LIMIT);
+        }
+    }
 }

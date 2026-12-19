@@ -7,6 +7,8 @@
 //!   - `ARKE_CHANNEL`: `stable`, `rc`, `nightly`; defaults to `dev`
 //!   - `ARKE_COMMIT`: short commit hash; defaults to asking git
 //!   - `ARKE_RELEASES_REPO`: GitHub repo with releases (`owner/name`); empty disables update checks
+//!
+//! macOS fork builds always use the dev channel and an empty release source.
 //! - Icon and file version info (`arke.rc` template). The icon is generated from SVG by
 //!   `cargo run -p genicon`.
 
@@ -283,16 +285,18 @@ fn common_dir(git: &Path) -> PathBuf {
 }
 
 fn main() {
-    // Arke runs on Windows only for now: say so up front. On other systems the platform layer is
-    // stand-ins that answer "unsupported" (`platform/unported.rs`), enough for CI to check that
-    // shared code builds there, not for an app that works. `ARKE_UNPORTED=1` builds it anyway.
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let macos = target_os == "macos";
+    if macos && std::env::var("TARGET").as_deref() != Ok("aarch64-apple-darwin") {
+        println!("cargo::error=The Arke macOS fork builds only for aarch64-apple-darwin.");
+        return;
+    }
+    // Keep the existing opt-in for the Linux preview and unported compile probes.
     println!("cargo:rerun-if-env-changed=ARKE_UNPORTED");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
-        && std::env::var_os("ARKE_UNPORTED").is_none()
-    {
+    if !macos && target_os != "windows" && std::env::var_os("ARKE_UNPORTED").is_none() {
         println!(
-            "cargo::error=Arke builds for Windows only for now. See \"Will there be a Linux or \
-             macOS version?\" in the README: https://github.com/Koimsurai/Arke#faq"
+            "cargo::error=This checkout builds for Windows and Apple Silicon macOS. \
+             Use ARKE_UNPORTED=1 for the Linux preview or an unported compile probe."
         );
         return;
     }
@@ -300,9 +304,15 @@ fn main() {
     let version = env_or("ARKE_VERSION", || {
         std::env::var("CARGO_PKG_VERSION").unwrap_or_default()
     });
-    let channel = env_or("ARKE_CHANNEL", || "dev".into());
+    let (channel, repo) = if macos {
+        ("dev".into(), String::new())
+    } else {
+        (
+            env_or("ARKE_CHANNEL", || "dev".into()),
+            env_or("ARKE_RELEASES_REPO", String::new),
+        )
+    };
     let commit = env_or("ARKE_COMMIT", git_commit);
-    let repo = env_or("ARKE_RELEASES_REPO", String::new);
     println!("cargo:rustc-env=ARKE_VERSION={version}");
     println!("cargo:rustc-env=ARKE_CHANNEL={channel}");
     println!("cargo:rustc-env=ARKE_COMMIT={commit}");
@@ -336,7 +346,7 @@ fn main() {
 
     println!("cargo:rerun-if-changed=arke.rc");
     println!("cargo:rerun-if-changed=assets/brand/arke.ico");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+    if target_os != "windows" {
         return;
     }
     // File versions are four numbers only: 0.2.0-rc.1 -> 0,2,0,0

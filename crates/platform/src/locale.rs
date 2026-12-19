@@ -5,6 +5,7 @@
 /// language Arke has no texts in. The rules (Traditional Chinese for TW, HK, MO and Hant,
 /// Simplified for the other Chinese ones, Portugal's Portuguese as Brazilian) are the entries of
 /// [`arke_lang::LANGS`].
+#[cfg(any(windows, target_os = "linux", test))]
 pub(crate) fn display_locale_for(name: &str) -> Option<&'static str> {
     arke_lang::for_system(name).map(|lang| lang.code)
 }

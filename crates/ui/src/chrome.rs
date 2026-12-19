@@ -34,9 +34,12 @@ pub trait ChromeExt: InteractiveElement + Sized {
 
 impl<E: InteractiveElement> ChromeExt for E {}
 
-/// The window decorations to ask for when opening a window: Arke draws its own title bar.
-/// Windows ignores the request (its frame keeps only the border and the snap layouts).
-pub const DECORATIONS: gpui::WindowDecorations = gpui::WindowDecorations::Client;
+/// macOS supplies a native title bar. Windows ignores the request and keeps its resize border.
+pub const DECORATIONS: gpui::WindowDecorations = if cfg!(target_os = "macos") {
+    gpui::WindowDecorations::Server
+} else {
+    gpui::WindowDecorations::Client
+};
 
 /// Which caption area the left button went down in, so its release there is a click and a move
 /// from it drags the window. One pointer: one press at a time across all windows.

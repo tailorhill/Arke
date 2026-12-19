@@ -1201,6 +1201,10 @@ const SHARED_STATE: &[(&str, &str)] = &[
         "the channel to the thread that holds the bus name; set once, never drawn",
     ),
     (
+        "platform/macos/sys.rs VOLUMES",
+        "the mount table used for path classification; places and capacities reach the view through service events",
+    ),
+    (
         "platform/windows.rs IDENTITY",
         "the taskbar identity, read once",
     ),
@@ -1873,8 +1877,12 @@ fn global_impl(code: &str) -> Option<String> {
 
 /// Whether the attribute on `code` (a trimmed line) keeps the item after it to test builds.
 fn is_test_attr(code: &str) -> bool {
+    // An `any` predicate with a test alternative can also apply to a production build.
     code.starts_with("#[test]")
-        || (code.starts_with("#[cfg(") && code.contains("test") && !code.contains("not(test)"))
+        || (code.starts_with("#[cfg(")
+            && !code.starts_with("#[cfg(any(")
+            && code.contains("test")
+            && !code.contains("not(test)"))
 }
 
 /// The lines of `source` that are code outside tests: no comment lines, no `#[test]` or

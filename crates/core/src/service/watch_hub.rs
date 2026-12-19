@@ -293,8 +293,8 @@ fn run(rx: &flume::Receiver<Msg>, back: &flume::Sender<Msg>) {
 fn handle(folders: &mut HashMap<WatchId, Watched>, msg: Msg, now: Instant) {
     match msg {
         Msg::Add(id, watched) => {
-            // Left before the watch got here: its stop may have come first.
-            if !watched.job.is_stale() {
+            // Left or failed before the watch got here: its stop may have come first.
+            if watched.job.can_watch() {
                 folders.insert(id, *watched);
             }
         }

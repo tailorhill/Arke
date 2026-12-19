@@ -51,8 +51,8 @@ features = [
     "Win32_System_Threading",
 ]
 
-# A file's first bytes are read without the kernel reading far ahead of them; see fs.rs
-[target.'cfg(target_os = "linux")'.dependencies]
+# Linux read-ahead and macOS file flags.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 libc.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies.windows]

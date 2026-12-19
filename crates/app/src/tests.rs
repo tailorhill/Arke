@@ -2391,6 +2391,19 @@ fn setup<'a>(
     shell: Arc<FakeShell>,
     start: &str,
 ) -> (Entity<Explorer>, &'a mut VisualTestContext) {
+    let services = Services {
+        fs,
+        shell,
+        remotes: crate::remote_shell::test_remotes(),
+    };
+    setup_pane_services(cx, services, PathBuf::from(start))
+}
+
+fn setup_pane_services(
+    cx: &mut TestAppContext,
+    services: Services,
+    start: PathBuf,
+) -> (Entity<Explorer>, &mut VisualTestContext) {
     arke_core::fs::mark_ui_thread();
     // The locale is process-wide. Tests run in English, the default, so expected text built
     // with t!() before this call still matches.
@@ -2400,15 +2413,11 @@ fn setup<'a>(
     cx.update(|cx| {
         crate::text_input::bind_keys(cx);
         crate::explorer::bind_keys(cx);
+        #[cfg(target_os = "macos")]
+        crate::commands::bind_macos_defaults(cx);
         crate::workspace::bind_keys(cx);
         crate::palette::bind_keys(cx);
     });
-    let services = Services {
-        fs,
-        shell,
-        remotes: crate::remote_shell::test_remotes(),
-    };
-    let start = PathBuf::from(start);
     let (host, cx) = cx.add_window_view(move |window, cx| {
         use gpui::AppContext as _;
         let view = cx.new(|cx| Explorer::new(services, start, None, Instant::now(), window, cx));

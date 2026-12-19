@@ -2018,6 +2018,21 @@ fn dropped(
 ) {
     let (target, dest) = place.seen(&drag, cx);
     let decision = drag.decide(target, place.zone(window, cx), dest.as_deref(), window, cx);
+    if matches!(
+        decision.op,
+        Op::WaitForShortcut
+            | Op::Transfer(_)
+            | Op::Ask { .. }
+            | Op::Shell(_)
+            | Op::Recycle
+            | Op::DeletePermanently
+            | Op::OpenWith
+    ) && let Some(view) = &runner
+        && view.update(cx, Explorer::refuse_file_changes)
+    {
+        finish_drop(cx);
+        return;
+    }
     match (decision.op, place.on_add.as_ref()) {
         (Op::WaitForShortcut, _) => {
             if let Some(runner) = runner {

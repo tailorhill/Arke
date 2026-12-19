@@ -68,6 +68,7 @@ type Slot = Arc<tokio::sync::Mutex<Option<Arc<SftpConn>>>>;
 
 /// All remote servers (see the module docs).
 pub struct Remotes {
+    offline: bool,
     /// Runs SSH; `None` only if the OS refused the worker threads (SFTP then reports an error).
     rt: Option<tokio::runtime::Runtime>,
     known: Arc<KnownHosts>,
@@ -128,7 +129,29 @@ impl Remotes {
             .build()
             .inspect_err(|e| log::error!("cannot start the SSH runtime: {e}"))
             .ok();
+        Self::with_runtime(config, rt, false)
+    }
+
+    /// Builds a local-only application's empty remote hub without starting an SSH runtime,
+    /// reading credentials, looking for devices or allowing WebDAV and FTP requests.
+    pub fn offline(cache_dir: PathBuf) -> Arc<Self> {
+        let config = RemotesConfig {
+            known_hosts: None,
+            cache_dir,
+            secrets: Arc::new(crate::creds::NoSecrets),
+            transport: Arc::new(crate::dav::NoHttp),
+            portable: Arc::new(crate::mtp::NoDevices),
+        };
+        Self::with_runtime(config, None, true)
+    }
+
+    fn with_runtime(
+        config: RemotesConfig,
+        rt: Option<tokio::runtime::Runtime>,
+        offline: bool,
+    ) -> Arc<Self> {
         Arc::new(Self {
+            offline,
             rt,
             known: Arc::new(KnownHosts::new(config.known_hosts)),
             secrets: config.secrets,
@@ -348,6 +371,9 @@ impl Remotes {
         cancel: ftp::Cancel<'_>,
         op: impl FnMut(&mut ftp::Session) -> RemoteResult<T>,
     ) -> RemoteResult<T> {
+        if self.offline {
+            return Err(RemoteError::Server("FTP is unavailable".into()));
+        }
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "remote I/O on the UI thread"

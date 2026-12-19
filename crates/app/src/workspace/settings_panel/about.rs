@@ -13,7 +13,7 @@ use crate::assets::Icon;
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
 
-/// What Arke is, under its name: a file explorer for Windows, or for Linux.
+/// What Arke is, under its name.
 const TAGLINE: &str = if cfg!(windows) {
     "settings.about_tagline"
 } else {
@@ -177,7 +177,11 @@ fn about_header() -> AnyElement {
                 .child(
                     div()
                         .text_size(theme::fs_13())
-                        .child(t!(TAGLINE).into_owned()),
+                        .child(if cfg!(target_os = "macos") {
+                            "Unofficial Apple Silicon fork".to_owned()
+                        } else {
+                            t!(TAGLINE).into_owned()
+                        }),
                 )
                 .child(
                     div()

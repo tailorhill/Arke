@@ -45,7 +45,7 @@ const TAB_STOPS: &[&str] = &[
 /// Command palette rows for recently run commands.
 const RECENT_MAX: usize = 8;
 
-/// The system the keys are spelled for (Arke runs on Windows only).
+/// Saved shortcut strings keep their existing Windows-based spelling on every system.
 const OS: OperatingSystem = OperatingSystem::Windows;
 
 pub(crate) struct Command {
@@ -76,6 +76,33 @@ impl Command {
     /// The name in the current language.
     pub(crate) fn label(&self) -> String {
         t!(self.name).into_owned()
+    }
+
+    /// Native macOS defaults, also replaced when the user customizes the command.
+    pub(crate) fn macos_keys(&self) -> &'static [&'static str] {
+        if !cfg!(target_os = "macos") {
+            return &[];
+        }
+        match self.id {
+            "go_to_folder" => &["win-t"],
+            "new_window" => &["win-n"],
+            "close_tab" => &["win-w"],
+            "reopen_closed_tab" => &["win-shift-t"],
+            "go_up" => &["win-up"],
+            "go_back" => &["win-["],
+            "go_forward" => &["win-]"],
+            "refresh" => &["win-r"],
+            "focus_path_bar" => &["win-shift-g"],
+            "focus_filter" => &["win-f"],
+            // GPUI may report shifted punctuation by its resulting character.
+            "toggle_hidden" => &["win-shift-.", "win->"],
+            "select_all" => &["win-a"],
+            _ => &[],
+        }
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &'static str> {
+        self.macos_keys().iter().chain(self.keys).copied()
     }
 
     #[cfg(test)]
@@ -527,7 +554,7 @@ pub(crate) type Overrides = BTreeMap<String, Vec<String>>;
 pub(crate) fn keys_of(command: &Command, overrides: &Overrides) -> Vec<String> {
     match overrides.get(command.id) {
         Some(keys) => keys.clone(),
-        None => command.keys.iter().map(|k| (*k).to_owned()).collect(),
+        None => command.keys().map(str::to_owned).collect(),
     }
 }
 
@@ -614,7 +641,14 @@ fn display_with(chord: &str, map: impl FnOnce(Keystroke) -> KeybindingKeystroke)
     for (on, name) in [
         (m.control, "Ctrl+"),
         (m.alt, "Alt+"),
-        (m.platform, "Win+"),
+        (
+            m.platform,
+            if cfg!(target_os = "macos") {
+                "Cmd+"
+            } else {
+                "Win+"
+            },
+        ),
         (m.shift, "Shift+"),
     ] {
         if on {
@@ -726,11 +760,7 @@ pub(crate) fn clear(overrides: &mut Overrides, id: &str) {
 
 /// Keeps `keys` for `command` unless they are its defaults.
 fn set(overrides: &mut Overrides, command: &Command, keys: Vec<String>) {
-    if keys
-        .iter()
-        .map(String::as_str)
-        .eq(command.keys.iter().copied())
-    {
+    if keys.iter().map(String::as_str).eq(command.keys()) {
         overrides.remove(command.id);
     } else {
         overrides.insert(command.id.to_owned(), keys);
@@ -763,6 +793,37 @@ pub(crate) fn bind_defaults(cx: &mut App) {
     crate::explorer::bind_keys(cx);
     crate::workspace::bind_keys(cx);
     crate::palette::bind_keys(cx);
+    #[cfg(target_os = "macos")]
+    bind_macos_defaults(cx);
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn bind_macos_defaults(cx: &mut App) {
+    let mut bindings = Vec::new();
+    for command in COMMANDS
+        .iter()
+        .filter(|command| !command.macos_keys().is_empty())
+    {
+        let Some(context) = command.contexts.first().and_then(|context| {
+            KeyBindingContextPredicate::parse(context)
+                .ok()
+                .map(std::rc::Rc::new)
+        }) else {
+            continue;
+        };
+        bindings.extend(command.macos_keys().iter().filter_map(|key| {
+            KeyBinding::load(
+                key,
+                command.action(),
+                Some(std::rc::Rc::clone(&context)),
+                false,
+                None,
+                cx,
+            )
+            .ok()
+        }));
+    }
+    cx.bind_keys(bindings);
 }
 
 /// Whether `binding` is one of the default keys of `command`, which new keys replace.
@@ -772,8 +833,7 @@ fn replaces(command: &Command, binding: &KeyBinding) -> bool {
     };
     binding.action().partial_eq(&*command.action())
         && command
-            .keys
-            .iter()
+            .keys()
             .any(|k| canonical(k).is_some_and(|k| k == key.unparse(OS)))
 }
 

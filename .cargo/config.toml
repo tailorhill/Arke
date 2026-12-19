@@ -3,6 +3,10 @@
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]
 
+[env]
+# Match the macOS deployment floor of the pinned GPUI Metal shaders.
+MACOSX_DEPLOYMENT_TARGET = "12.0"
+
 [alias]
 # The workspace has two binaries (arke, arke-indexd)
 arke = "run --bin arke"

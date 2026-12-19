@@ -167,6 +167,9 @@ impl Explorer {
         password: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        if self.refuse_file_changes(cx) {
+            return;
+        }
         // Read from the disk by its path: not one in another archive yet.
         if in_archive(&archive_path) {
             self.error = Some(arke_core::archive_fs::not_available());
@@ -263,6 +266,9 @@ impl Explorer {
     /// this tab's extraction or compression running now, if any (#407). Items in an archive are
     /// unpacked first, and their zip goes into the folder the archive is in.
     pub(super) fn start_compress(&mut self, targets: &[(PathBuf, bool)], cx: &mut Context<Self>) {
+        if self.refuse_file_changes(cx) {
+            return;
+        }
         let (Some((first, _)), Some(model)) = (targets.first(), self.model.as_ref()) else {
             return;
         };

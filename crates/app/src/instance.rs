@@ -13,7 +13,9 @@
 //!   debug/release, so instances never cross.
 //! - No autostart of its own; residency only exists after the user launched Arke.
 
-use std::path::{Path, PathBuf};
+#[cfg(any(windows, target_os = "linux"))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::bench::BenchMode;
@@ -30,8 +32,10 @@ pub(crate) const CLIENT_TIMEOUT: Duration = Duration::from_millis(3000);
 
 // The transport, the system's own (Windows: a named pipe, `platform/windows/pipe.rs`; Linux: a
 // Unix socket, `platform/linux/instance.rs`).
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) use crate::platform::sys::process_exe;
 pub(crate) use crate::platform::sys::{
-    Listener, ask, listen, process_exe, quit_resident_of, resident_exists, send, serve,
+    Listener, ask, listen, quit_resident_of, resident_exists, send, serve,
 };
 
 /// `arke.exe --new-window [path]`: a window of its own even in single window mode.
@@ -57,6 +61,13 @@ pub(crate) struct OpenRequest {
 /// A page Arke shows instead of a folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Page {
+    #[cfg_attr(
+        not(any(windows, target_os = "linux", test)),
+        expect(
+            dead_code,
+            reason = "legacy resident requests need an instance transport"
+        )
+    )]
     Home,
     RecycleBin,
 }
@@ -84,10 +95,18 @@ pub(crate) enum Request {
     Search(String),
     /// An integration API request (`api.rs`, `arke.exe --api <json>`): the JSON text. Its reply
     /// is the JSON reply, not a status byte.
+    #[cfg_attr(
+        not(any(windows, target_os = "linux", test)),
+        expect(dead_code, reason = "only decoded by an instance transport")
+    )]
     Api(String),
     /// Arke's Properties window for these items (full path, whether it is a folder): a program
     /// asked the desktop's file manager for them while Arke is it (Linux:
     /// `platform/linux/takeover.rs`).
+    #[cfg_attr(
+        not(any(windows, target_os = "linux", test)),
+        expect(dead_code, reason = "only decoded by an instance transport")
+    )]
     Properties(Vec<(PathBuf, bool)>),
 }
 
@@ -113,16 +132,19 @@ impl From<bool> for Reply {
 // ─── Protocol: NUL-separated UTF-16 fields (Windows paths may not be valid UTF-8, so no string
 // conversion)
 
+#[cfg(any(windows, target_os = "linux", test))]
 fn push_field(out: &mut Vec<u16>, field: &[u16]) {
     out.extend_from_slice(field);
     out.push(0);
 }
 
 /// `s` in UTF-16, without a NUL: [`push_field`] ends each field.
+#[cfg(any(windows, target_os = "linux", test))]
 fn utf16(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
+#[cfg(any(windows, target_os = "linux", test))]
 pub(crate) fn encode(req: &Request) -> Vec<u8> {
     let mut w = Vec::new();
     match req {
@@ -194,6 +216,7 @@ pub(crate) fn encode(req: &Request) -> Vec<u8> {
     w.iter().flat_map(|u| u.to_le_bytes()).collect()
 }
 
+#[cfg(any(windows, target_os = "linux", test))]
 pub(crate) fn decode(bytes: &[u8]) -> Option<Request> {
     let (pairs, rest) = bytes.as_chunks::<2>();
     if !rest.is_empty() {
@@ -260,10 +283,18 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Request> {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SendOutcome {
     /// Handled by the resident process
+    #[cfg_attr(
+        not(any(windows, target_os = "linux")),
+        expect(dead_code, reason = "there is no resident on this platform")
+    )]
     Delivered,
     /// No resident process
     NoServer,
     /// Resident process exists but didn't handle it in time (or reported failure)
+    #[cfg_attr(
+        not(any(windows, target_os = "linux")),
+        expect(dead_code, reason = "there is no resident on this platform")
+    )]
     Failed,
 }
 
@@ -271,10 +302,18 @@ pub(crate) enum SendOutcome {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Asked {
     /// The resident process's reply
+    #[cfg_attr(
+        not(any(windows, target_os = "linux")),
+        expect(dead_code, reason = "there is no resident on this platform")
+    )]
     Replied(Vec<u8>),
     /// No resident process
     NoServer,
     /// Resident process exists but didn't answer in time, or is an Arke that doesn't know the API
+    #[cfg_attr(
+        not(any(windows, target_os = "linux")),
+        expect(dead_code, reason = "there is no resident on this platform")
+    )]
     Failed,
 }
 
@@ -284,13 +323,22 @@ pub(crate) enum Quit {
     /// No resident Arke, or it quit.
     Gone,
     /// It was asked but is still there after the timeout.
+    #[cfg_attr(
+        not(any(windows, target_os = "linux")),
+        expect(dead_code, reason = "there is no resident on this platform")
+    )]
     StillRunning,
     /// The resident Arke runs another exe, so it was left alone.
+    #[cfg_attr(
+        not(any(windows, target_os = "linux")),
+        expect(dead_code, reason = "there is no resident on this platform")
+    )]
     OtherCopy(PathBuf),
 }
 
 /// Whether two paths are the same file: compared after resolving links when both exist, and
 /// without case (Windows paths).
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     let text = |p: &Path| p.as_os_str().to_string_lossy().to_lowercase();
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {

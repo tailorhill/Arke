@@ -2,6 +2,45 @@
 
 use super::*;
 
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn macos_browses_fixture_with_the_read_only_shell(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let docs = root.join("docs");
+    std::fs::create_dir(&docs).unwrap();
+    std::fs::write(root.join("測試.txt"), b"text").unwrap();
+    std::fs::write(root.join(".hidden"), b"private").unwrap();
+    std::fs::write(docs.join("inner.txt"), b"inner").unwrap();
+    let services = Services {
+        fs: Arc::new(arke_core::RealFs),
+        shell: Arc::new(crate::platform::SystemShell),
+        remotes: crate::remote_shell::test_remotes(),
+    };
+    let (view, cx) = setup_pane_services(cx, services, root.to_path_buf());
+    wait_until(cx, &view, "list fixture", loaded(root.to_str().unwrap()));
+    assert_eq!(view.update(cx, |v, _| names(v)), ["docs", "測試.txt"]);
+
+    cx.simulate_keystrokes("home cmd-down");
+    wait_until(cx, &view, "open subfolder", loaded(docs.to_str().unwrap()));
+    assert_eq!(view.update(cx, |v, _| names(v)), ["inner.txt"]);
+
+    cx.simulate_keystrokes("cmd-[");
+    wait_until(cx, &view, "go back", loaded(root.to_str().unwrap()));
+    cx.simulate_keystrokes("cmd-a");
+    assert_eq!(
+        view.update(cx, |v, _| selected_names(v)),
+        ["docs", "測試.txt"]
+    );
+
+    cx.dispatch_action(crate::explorer::NewFolder);
+    assert_eq!(
+        view.update(cx, |v, _| v.error.clone()),
+        Some(ShellError::read_only().to_string())
+    );
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 3);
+}
+
 /// A permanently hung network share never blocks the UI: you can navigate elsewhere right away,
 /// and the stale request returning later doesn't overwrite the current view.
 #[gpui::test]

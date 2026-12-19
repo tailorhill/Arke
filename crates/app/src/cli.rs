@@ -58,6 +58,9 @@ pub(crate) fn print_version() -> std::process::ExitCode {
         crate::build_info::VERSION,
         crate::build_info::COMMIT,
     ));
+    if cfg!(target_os = "macos") {
+        crate::bench_index::console::stdout("Unofficial macOS fork build\n");
+    }
     std::process::ExitCode::SUCCESS
 }
 

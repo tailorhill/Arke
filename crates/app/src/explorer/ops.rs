@@ -1752,6 +1752,16 @@ fn external_copy(line: &str) -> Option<crate::external::Command> {
 }
 
 impl Explorer {
+    /// Rejects file changes before any prompts or writes when the browser is read-only.
+    pub(super) fn refuse_file_changes(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.services.shell.can_modify_files() {
+            return false;
+        }
+        self.error = Some(ShellError::read_only().to_string());
+        cx.notify();
+        true
+    }
+
     /// Settings for a job thread. `transfer`: a copy or move the user started, which may go to
     /// the external copy program (undo and redo never do).
     fn job_env(&self, transfer: bool, cx: &mut App) -> JobEnv {
@@ -1934,7 +1944,7 @@ impl Explorer {
     /// Pastes the clipboard's files (or a picture or text, as a new file) into `dest`: the folder
     /// shown, or one of its folders from that folder's menu (#1087).
     pub(crate) fn paste_into(&mut self, dest: PathBuf, cx: &mut Context<Self>) {
-        if self.refused_in_archive(&dest, cx) {
+        if self.refuse_file_changes(cx) || self.refused_in_archive(&dest, cx) {
             return;
         }
         if Self::paste_after_copying(&dest, cx) {
@@ -2257,6 +2267,9 @@ impl Explorer {
         writable: Writable,
         cx: &mut Context<Self>,
     ) {
+        if self.refuse_file_changes(cx) {
+            return;
+        }
         let touched = Some(dest.clone());
         let names: Vec<Arc<str>> = sources
             .iter()
@@ -2442,7 +2455,7 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if paths.iter().any(|p| self.refused_in_archive(p, cx)) {
+        if self.refuse_file_changes(cx) || paths.iter().any(|p| self.refused_in_archive(p, cx)) {
             return;
         }
         // Servers and archives have no Recycle Bin: deleting there is permanent, so it always
@@ -2575,6 +2588,9 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.refuse_file_changes(cx) {
+            return;
+        }
         let Some(entry) = self
             .view()
             .and_then(|v| v.iter().find(|e| e.name == name).cloned())
@@ -3120,7 +3136,7 @@ impl Explorer {
     /// Both steps run in order on one background thread. Ctrl+Z undoes the move and takes the
     /// folder away again.
     pub(super) fn move_into_new_folder(&mut self, cx: &mut Context<Self>) {
-        if self.search.mode {
+        if self.search.mode || self.refuse_file_changes(cx) {
             return;
         }
         let Some(model) = &self.model else { return };
@@ -3708,6 +3724,9 @@ impl Explorer {
     }
 
     pub(crate) fn run_op(&mut self, op: FileOp, follow: OpFollowUp, cx: &mut Context<Self>) {
+        if self.refuse_file_changes(cx) {
+            return;
+        }
         let env = self.job_env(false, cx);
         let tx = self.events_tx.clone();
         self.running.start();

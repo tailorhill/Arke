@@ -20,11 +20,9 @@
 //! User-Agent, translated labels, settings read on demand, GPUI's drag and drop hooks). The
 //! user-facing text for the crate's errors and failures is in `shell.rs`.
 //!
-//! Only Windows is implemented. Modules that exist only there (the uninstaller, the legacy tools)
-//! are declared on Windows alone and call `crate::platform::windows` directly. On other systems
-//! the facades take stand-ins by the same names from `unported.rs`, which find nothing, do
-//! nothing or fail as unsupported, so the app builds there. Linux's port (`linux.rs`) replaces
-//! them one by one and passes on the rest.
+//! Windows-only modules, such as the uninstaller, call `crate::platform::windows` directly.
+//! The Linux and macOS ports provide their own browsing backends and reuse unsupported answers
+//! from `unported.rs` for services they do not implement.
 
 // Read in the menu host (`shell_host.rs`), which only Windows has.
 #[cfg(windows)]
@@ -38,6 +36,8 @@ pub(crate) mod tray;
 pub(crate) use arke_platform::{disc, error, menu_handler, paths, shell_new, types};
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(not(windows))]
 #[cfg_attr(
     target_os = "linux",
@@ -50,11 +50,11 @@ mod linux;
 mod unported;
 #[cfg(windows)]
 pub(crate) mod windows;
-/// Where the facades take their names from on systems other than Windows: Linux's port, which
-/// passes on the stand-ins for what it hasn't ported yet, and the stand-ins themselves elsewhere.
 #[cfg(target_os = "linux")]
 use linux as port;
-#[cfg(all(not(windows), not(target_os = "linux")))]
+#[cfg(target_os = "macos")]
+use macos as port;
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 use unported as port;
 
 /// The operating system's [`crate::shell::Shell`].
@@ -83,7 +83,9 @@ pub(crate) use port::SharedTexture;
 #[cfg(all(windows, test))]
 pub(crate) use ::windows::Win32::System::Com::IDataObject as DropData;
 
-pub(crate) use arke_platform::{DriveEvent, os_code, spawn_thread};
+#[cfg(any(windows, target_os = "linux", test))]
+pub(crate) use arke_platform::os_code;
+pub(crate) use arke_platform::{DriveEvent, spawn_thread};
 
 /// What a drop of files dragged in from another program does to them, which its cursor shows
 /// ([`sys::show_drop_effect`]).
