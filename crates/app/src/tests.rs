@@ -34,6 +34,8 @@ mod archive_out;
 mod archive_password;
 mod archives;
 mod arrange;
+#[cfg(target_os = "macos")]
+mod bench_window;
 mod blank_disc;
 mod check_over_thumbnail;
 mod click_parity;
@@ -2606,6 +2608,15 @@ fn setup_workspace_services(
     services: Services,
     start: PathBuf,
 ) -> (Entity<Workspace>, &mut VisualTestContext) {
+    setup_workspace_services_with_bench(cx, services, start, None)
+}
+
+fn setup_workspace_services_with_bench(
+    cx: &mut TestAppContext,
+    services: Services,
+    start: PathBuf,
+    bench: Option<crate::bench::Bench>,
+) -> (Entity<Workspace>, &mut VisualTestContext) {
     arke_core::fs::mark_ui_thread();
     // The locale is process-wide. Tests run in English, the default, so expected text built
     // with t!() before this call still matches.
@@ -2621,7 +2632,7 @@ fn setup_workspace_services(
             start,
             false,
             None,
-            None,
+            bench,
             Instant::now(),
             window,
             cx,

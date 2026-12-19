@@ -1,6 +1,6 @@
 # Arke macOS (Apple Silicon) — port plan
 
-Status: planning only, 2026-12-19. Goal: a fast, reliable native Mac edition, with no Intel or emulation requirements. This is a fork of [Koimsurai/Arke](https://github.com/Koimsurai/Arke), not an official upstream release.
+As of 2026-12-19, the read-only native arm64 browser runs on a physical Mac. This is an unofficial fork of [Koimsurai/Arke](https://github.com/Koimsurai/Arke).
 
 ## Baseline and known porting seams
 
@@ -215,18 +215,128 @@ Those 1,200 recorded intervals had a worst case of 8.59 ms. A separate
 the table. The first corrected run started at 7.01 / 10.74 / 12.23 load with 30.40 GiB free. The
 repeat started at 5.27 / 8.39 / 11.00 load with 29.81 GiB free. A process sample after the longest
 pause in the repeat showed resumed Metal display-link callbacks, GPUI draws and normal exit. The
-pinned GPUI backend stops the display link when AppKit reports the window occluded. Window visibility
-during the pauses was unrecorded, so the cause of the pauses and the earlier timeout remains open.
-The next performance step is to capture window visibility, display-link callbacks and main-thread
-traces during a pause.
+pinned GPUI backend stops the display link when AppKit reports the window occluded. The reproduction
+below captures that transition during a new timeout on the same host.
 
 After rebuilding `4febcca4`, the 100-file headless smoke check passed and the first GUI smoke
 warmup hit a 20-second timeout. A diagnostic retry and a standard rerun with
 `--counts 100 --modes startup --rounds 1 --timeout 20` both displayed all 100 entries and exited
 normally. These smoke checks are outside the timed baseline above.
 
+## Grid pause reproduction and correction
+
+On the physical M3 Max, the same ARM64 executable from `4febcca4` completed one of eight direct
+100k grid trials with a 20-second deadline. Executing it directly from a temporary `.app` completed
+zero of four trials with a 12-second deadline. LaunchServices (`open -n -W`) started the same bundle
+and completed both 12-second trials with all 300 frame intervals. Each LaunchServices trial had
+a p95 of 8.67 ms and zero intervals over 33.4 ms.
+
+A separate direct trial with an independent 100 ms AppKit/GPUI trace captured the transition about
+2.8 seconds into the run. AppKit dropped its occlusion visibility flag while the window remained
+ordered in, unminimized and on the active Space. The app became inactive. GPUI reported the window
+hidden and detached its `CAMetalDisplayLink` with a dirty frame and one pending frame callback.
+The frame log stopped. The trace timer continued until the 12-second timeout. A mid-pause process
+sample found the main thread in AppKit's event wait. These observations identify the visibility
+transition that stopped frame delivery in the reproduced hang.
+
+The runner now uses an isolated temporary bundle and starts a fresh process through LaunchServices
+for every window trial. The native app treats visibility loss after the first benchmark
+frame as an interrupted measurement. Darwin supplies the actual GUI process start, peak RSS and
+CPU time at report creation. Launch request to first draw is reported separately. The headless
+list runner still measures the direct child with `wait4`.
+
+For diagnosis, set `ARKE_MAC_FRAME_TRACE` to a new file in a disposable directory. This writes
+AppKit visibility, GPUI frame demand and Metal display-link state as JSON lines. Set `ARKE_FRAME_LOG`
+to a separate file for the matching GPUI frame log. Use both in diagnostic runs outside the timing
+matrix. A post-fix 100k diagnostic run under LaunchServices showed `Visible` and an attached
+`CAMetalDisplayLink` in all 26 window samples. It finished with 300 intervals and a worst interval
+of 8.75 ms.
+
+### Benchmark rerun on Apple Silicon
+
+```bash
+cargo build --offline --locked --release -p arke-app --bin arke --target aarch64-apple-darwin \
+  --features gpui_platform/runtime_shaders --jobs 8
+python3 tools/bench-macos.py target/aarch64-apple-darwin/release/arke \
+  --counts 10000 100000 --modes list startup scroll scroll-grid --rounds 10 --timeout 60
+```
+
+2026-12-19, revision `7831774d`. The release binary was a single arm64 Mach-O slice with deployment
+target 12.0 and SDK 27.3. Measurements used the same M3 Max, 36 GiB RAM, macOS 27.2.1 (26B131), Rust
+1.100.0 and GPUI 0.3.14 as the first benchmark. Internal case-insensitive APFS had 26.78 GiB free.
+The host was charging on AC power in mode 0, with starting load averages of 3.18 / 3.86 / 6.12 and no
+recorded thermal or performance warning. The fixture had 355,800 bytes with 100 synthetic PNGs at
+10k and 3,558,000 bytes with 1,000 PNGs at 100k. Each case used a fresh process for its warmup and
+ten measured trials, with warm filesystem and Metal caches. The full matrix completed all 80 timed
+trials with exact listing counts and no timeouts. An initial 1,000-file smoke run also passed in
+all four modes.
+
+Headless list and startup cells show median / p95 across ten trials. Process start is the Darwin
+timestamp. Frame and listing times measure GPUI draws. Peak RSS is for the full list trial or for
+the window process through report generation.
+
+| Files | Direct list + sort (ms) | DirService first entries (ms) | DirService complete (ms) | Headless peak RSS (MiB) |
+|---:|---:|---:|---:|---:|
+| 10,000 | 19.50 / 21.10 | 17.90 / 18.40 | 17.90 / 18.40 | 12.40 / 12.45 |
+| 100,000 | 219.10 / 241.40 | 219.05 / 228.50 | 219.05 / 228.50 | 165.01 / 165.08 |
+
+| Files | Launch request to first frame (ms) | Process to first frame (ms) | Process to first entries (ms) | Process to complete listing (ms) | Startup peak RSS (MiB) |
+|---:|---:|---:|---:|---:|---:|
+| 10,000 | 261.16 / 284.86 | 228.91 / 243.05 | 277.78 / 301.35 | 277.78 / 301.35 | 108.55 / 108.75 |
+| 100,000 | 233.21 / 242.79 | 201.97 / 209.32 | 437.32 / 447.82 | 503.89 / 517.00 | 139.17 / 139.91 |
+
+Frame percentiles are medians of the per-trial percentiles. The long-interval count and worst
+interval use all 3,000 samples in each workload. The grid reported zero loaded thumbnails and
+measured generic icons.
+
+| Workload | Files | Frame interval p50 / p95 / p99 (ms) | Intervals over 33.4 ms | Worst interval (ms) | Peak RSS median / p95 (MiB) |
+|---|---:|---:|---:|---:|---:|
+| Details list | 10,000 | 8.33 / 8.46 / 8.53 | 0 of 3,000 | 9.25 | 115.00 / 115.62 |
+| Details list | 100,000 | 8.33 / 8.45 / 8.55 | 0 of 3,000 | 10.13 | 140.94 / 142.19 |
+| Large-icon grid | 10,000 | 8.33 / 8.47 / 8.53 | 0 of 3,000 | 14.87 | 113.80 / 114.55 |
+| Large-icon grid | 100,000 | 8.33 / 8.48 / 9.29 | 0 of 3,000 | 11.55 | 140.16 / 140.47 |
+
+Startup exceeded the investigation thresholds against the original direct-launch baseline. The
+follow-up used both binaries in temporary bundles with LaunchServices, the same fixture for each
+pair, one warmup per binary and ten measured pairs per size with alternating order. Times below
+use the wall clock immediately before requesting launch and the draw timestamps from the reports.
+The same-launch medians and p95 differed by less than 2% across both draw milestones.
+
+| Files | Launch to first frame, `4febcca4` (ms) | Launch to first frame, `7831774d` (ms) | Launch to complete listing, `4febcca4` (ms) | Launch to complete listing, `7831774d` (ms) |
+|---:|---:|---:|---:|---:|
+| 10,000 | 222.74 / 235.84 | 226.24 / 236.33 | 273.81 / 284.04 | 274.15 / 287.23 |
+| 100,000 | 227.14 / 237.18 | 227.47 / 236.62 | 538.58 / 551.46 | 537.09 / 550.02 |
+
+### Tests for the benchmark correction
+
+```bash
+cargo fmt --all -- --check
+cargo check --offline --locked --target aarch64-apple-darwin -p arke-app -p arke-platform \
+  --all-targets --features gpui_platform/runtime_shaders
+cargo clippy --offline --locked --target aarch64-apple-darwin -p arke-app -p arke-platform \
+  --all-targets --features gpui_platform/runtime_shaders -- -D warnings
+cargo test --offline --locked --target aarch64-apple-darwin -p arke-platform --lib
+cargo test --offline --locked --target aarch64-apple-darwin -p arke-app --lib \
+  --features gpui_platform/runtime_shaders -- macos_browses_fixture source_checks tests_commands \
+  bench_list::tests volume_lookup the_hidden_hint_names_the_key_it_has_now \
+  mac_scroll_modes_record_the_same_number_of_frames \
+  occluded_grid_benchmark_writes_error_and_closes_window --test-threads=4
+cargo test --offline --locked --target aarch64-apple-darwin -p arke-app --lib \
+  --features gpui_platform/runtime_shaders -- --test-threads=4
+```
+
+Formatting, check and strict Clippy passed. Platform tests passed 39 with six ignored. The focused
+app tests passed 52 with five ignored, including the GPUI regression test that hides a scrolling
+grid, checks the explicit error report and verifies the window closes. On the physical Mac,
+covering only the isolated 10k grid window produced the expected interruption report 1.69 seconds
+after the launch request. The broad app suite passed 1,815, failed 85 and skipped 736. Of the 24
+failures absent from the previous broad run, 16 passed in a serial retry. The other eight failed
+again in the serial retry and in a fresh build of the pre-fix revision `5277defc` run with the
+same test filters. Windows/Linux CI remains pending for the local revision.
+
 ## Status log
 
 - 2026-12-19 — Fork and Apple Silicon branch initialized. Repository architecture/readiness inspected and planning docs added. No native build, functional port, performance results, or release yet.
 - 2026-12-19 — The initial `cargo check -p arke-app --target aarch64-apple-darwin` reached the upstream Windows-only build guard. `ARKE_UNPORTED=1` then reached GPUI's Metal shader build and failed because `xcrun metal` reported a missing Metal Toolchain. Xcode downloaded the component, but `xcrun metal` still reported it missing and Xcode rejected importing the raw asset. `cargo check --offline -p arke-app --target aarch64-apple-darwin --features gpui_platform/runtime_shaders` reached a successful native check without the probe.
 - 2026-12-19 — `9505f947` added the native local browser and repeatable fixtures. Verified the physical ARM64 launch, read-only M1 workflow and the first listing, startup and scroll measurements. `4febcca4` made the unsupported Trash listing explicit and corrected the fixture runner's expectations for grid metrics.
+- 2026-12-19 — `7831774d` traced the directly launched benchmark's AppKit visibility loss and Metal display-link detachment. LaunchServices startup and an explicit occlusion error replaced the unreliable launch path. Both grid fixtures completed all ten measured runs with zero draw intervals over 33.4 ms.

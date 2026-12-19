@@ -147,8 +147,11 @@ def stop_launched_app(bundle, pidfile):
     if marked is not None and owns(marked):
         candidates = [marked]
     else:
-        result = subprocess.run(['/usr/bin/pgrep', '-u', str(os.getuid()), '-x', 'arke'],
-                                stdout=subprocess.PIPE, text=True, timeout=2)
+        try:
+            result = subprocess.run(['/usr/bin/pgrep', '-u', str(os.getuid()), '-x', 'arke'],
+                                    stdout=subprocess.PIPE, text=True, timeout=2)
+        except subprocess.TimeoutExpired as err:
+            raise RuntimeError('timed out locating the benchmark application') from err
         if result.returncode not in (0, 1):
             raise RuntimeError('failed to locate the timed-out benchmark application')
         candidates = [int(pid) for pid in result.stdout.split()]
