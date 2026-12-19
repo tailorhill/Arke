@@ -5,6 +5,7 @@ use std::mem::{MaybeUninit, size_of};
 use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::types::FileDetails;
 
@@ -127,14 +128,73 @@ pub fn expand_env(input: &str) -> String {
 
 /// Highest resident size of the current process since launch, in bytes on Darwin.
 pub fn peak_resident_bytes() -> Option<u64> {
+    u64::try_from(rusage()?.ru_maxrss).ok()
+}
+
+/// Resource usage of the current process since launch.
+pub struct ProcessUsage {
+    /// Highest resident size, in bytes on Darwin.
+    pub peak_resident_bytes: u64,
+    /// Total user and system CPU time for all threads in the process.
+    pub cpu_time: Duration,
+}
+
+/// Reports lifetime resource usage. Sample on a background thread after a benchmark.
+pub fn process_usage() -> Option<ProcessUsage> {
+    let usage = rusage()?;
+    Some(ProcessUsage {
+        peak_resident_bytes: u64::try_from(usage.ru_maxrss).ok()?,
+        cpu_time: timeval_duration(usage.ru_utime)?
+            .checked_add(timeval_duration(usage.ru_stime)?)?,
+    })
+}
+
+fn rusage() -> Option<libc::rusage> {
     let mut usage = MaybeUninit::<libc::rusage>::uninit();
     // SAFETY: `usage` points to writable rusage storage of the size and alignment required.
     if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
         return None;
     }
     // SAFETY: getrusage returned success and initialized the supplied rusage.
-    let usage = unsafe { usage.assume_init() };
-    u64::try_from(usage.ru_maxrss).ok()
+    Some(unsafe { usage.assume_init() })
+}
+
+fn timeval_duration(time: libc::timeval) -> Option<Duration> {
+    duration_from_time_parts(
+        u64::try_from(time.tv_sec).ok()?,
+        u64::try_from(time.tv_usec).ok()?,
+    )
+}
+
+fn duration_from_time_parts(seconds: u64, micros: u64) -> Option<Duration> {
+    if micros >= 1_000_000 {
+        return None;
+    }
+    Duration::from_secs(seconds).checked_add(Duration::from_micros(micros))
+}
+
+/// Reports the kernel's wall-clock process start timestamp since the Unix epoch.
+pub fn process_start_unix() -> Option<Duration> {
+    let pid = libc::pid_t::try_from(std::process::id()).ok()?;
+    let mut info = MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = libc::c_int::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
+    // SAFETY: PROC_PIDTBSDINFO expects an aligned proc_bsdinfo buffer of this exact size.
+    // The local storage remains writable for the entire call, and only this process is queried.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if written != size {
+        return None;
+    }
+    // SAFETY: a full-size result initialized the proc_bsdinfo record.
+    let info = unsafe { info.assume_init() };
+    duration_from_time_parts(info.pbi_start_tvsec, info.pbi_start_tvusec)
 }
 
 #[cfg(test)]
@@ -169,5 +229,22 @@ mod tests {
         let remote = volume(b"/Volumes/remote", 0);
         assert!(remote.remote && remote.browsable);
         assert_eq!(remote.space, None);
+    }
+
+    #[test]
+    fn reports_current_process_start_and_usage() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let process_start = process_start_unix().unwrap();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        assert!(process_start > Duration::ZERO);
+        assert!(process_start <= now);
+        assert_eq!(process_start_unix(), Some(process_start));
+
+        let usage = process_usage().unwrap();
+        assert!(usage.peak_resident_bytes > 0);
+        let later_peak = peak_resident_bytes().unwrap();
+        assert!(later_peak >= usage.peak_resident_bytes);
+        assert!(process_usage().unwrap().cpu_time >= usage.cpu_time);
     }
 }

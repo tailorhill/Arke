@@ -15,6 +15,11 @@ use std::time::Instant;
 
 use gpui::{AnyElement, IntoElement, Styled, canvas, deferred, px};
 
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::start_macos_trace;
+
 struct Probe {
     tx: Sender<String>,
     origin: Instant,

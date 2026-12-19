@@ -56,6 +56,21 @@ pub(crate) enum BenchStep {
     Finish,
 }
 
+/// Gives the macOS runner the PID of the process that LaunchServices started.
+#[cfg(target_os = "macos")]
+pub(crate) fn publish_pid() {
+    use std::io::Write as _;
+
+    let Some(path) = std::env::var_os("ARKE_BENCH_PID_FILE") else {
+        return;
+    };
+    if let Err(err) = std::fs::File::create_new(path)
+        .and_then(|mut file| writeln!(file, "{}", std::process::id()))
+    {
+        log::warn!("cannot publish benchmark PID: {err}");
+    }
+}
+
 impl Bench {
     pub(crate) const fn new(mode: BenchMode, out: Option<PathBuf>) -> Self {
         Self {
@@ -73,6 +88,11 @@ impl Bench {
 
     pub(crate) const fn mode(&self) -> BenchMode {
         self.mode
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) const fn has_drawn(&self) -> bool {
+        self.last_frame.is_some()
     }
 
     pub(crate) fn record_rows(&mut self, elapsed: Duration) {
@@ -130,7 +150,7 @@ impl Bench {
         }
     }
 
-    pub(crate) fn report(&self, header: &str) -> String {
+    fn report(&self, header: &str) -> String {
         let mut s = String::new();
         let _ = writeln!(s, "{header}");
         let _ = writeln!(s, "mode: {:?}", self.mode);
@@ -152,14 +172,39 @@ impl Bench {
             let _ = writeln!(s, "scroll_frames_over_33ms: {over}");
             let _ = writeln!(s, "rows_build_ms: {}", stats(&self.rows_time));
         }
+        #[cfg(target_os = "macos")]
+        {
+            use arke_platform::macos::{process_start_unix, process_usage};
+
+            if let Some(start) = process_start_unix() {
+                let _ = writeln!(s, "process_start_unix_ms: {:.3}", start.as_secs_f64() * 1e3);
+            }
+            if let Some(usage) = process_usage() {
+                let _ = writeln!(s, "peak_working_set_bytes: {}", usage.peak_resident_bytes);
+                let _ = writeln!(
+                    s,
+                    "process_cpu_ms: {:.3}",
+                    usage.cpu_time.as_secs_f64() * 1e3
+                );
+            }
+        }
         s
     }
 
     /// Writes the report off the main thread and keeps the window alive until it is finished.
-    pub(crate) fn finish(self, header: String, window: &Window, cx: &App) {
+    pub(crate) fn finish(self, result: Result<String, &'static str>, window: &Window, cx: &App) {
         let report = cx.background_executor().spawn(async move {
-            let report = self.report(&header);
-            log::info!("bench results:\n{report}");
+            let report = match result {
+                Ok(header) => {
+                    let report = self.report(&header);
+                    log::info!("bench results:\n{report}");
+                    report
+                }
+                Err(error) => {
+                    log::warn!("benchmark interrupted: {error}");
+                    format!("error: {error}\n")
+                }
+            };
             if let Some(out) = &self.out
                 && let Err(err) = crate::bench_list::append(out, &format!("{report}\n"))
             {

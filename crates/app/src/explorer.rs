@@ -1476,6 +1476,17 @@ impl Explorer {
                 }
             }),
         ];
+        #[cfg(target_os = "macos")]
+        if bench.is_some() {
+            subscriptions.push(cx.observe_window_visibility(
+                window,
+                |this, visibility, window, cx| {
+                    if !visibility.is_visible() {
+                        this.benchmark_occluded(window, cx);
+                    }
+                },
+            ));
+        }
         // The rest of the shared state the list draws from: the progress center (start, finish,
         // the periodic poll: the top bar's ring and overlay), Undo and Redo, the items cut to the
         // clipboard (drawn faded), the column widths, which a drag in any window changes, and

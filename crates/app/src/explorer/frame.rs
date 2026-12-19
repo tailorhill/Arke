@@ -9,6 +9,15 @@ use super::{Explorer, StartClock};
 use crate::bench::BenchStep;
 
 impl Explorer {
+    #[cfg(target_os = "macos")]
+    pub(super) fn benchmark_occluded(&mut self, window: &Window, cx: &App) {
+        // Ignore the initial hidden state before the first frame. Once the benchmark
+        // starts, AppKit visibility loss stops vsync and invalidates the run.
+        if let Some(bench) = self.bench.take_if(|bench| bench.has_drawn()) {
+            bench.finish(Err("benchmark window became occluded"), window, cx);
+        }
+    }
+
     /// Takes the window's start timing: this pane is the one its first frame shows.
     pub(crate) const fn time_start(&mut self, clock: StartClock) {
         if self.metrics.first_frame.is_none() {
@@ -77,7 +86,7 @@ media_loaded: {}",
                     self.media.read(cx).loaded_count()
                 );
                 if let Some(bench) = self.bench.take() {
-                    bench.finish(header, window, cx);
+                    bench.finish(Ok(header), window, cx);
                 }
                 return;
             }

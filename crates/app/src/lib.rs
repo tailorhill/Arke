@@ -394,6 +394,10 @@ fn app_main(mut args: Args) {
     }
     let launched_unix_ms = unix_ms_now();
     crashlog::init();
+    #[cfg(target_os = "macos")]
+    if args.window_bench().is_some() {
+        bench::publish_pid();
+    }
     // Before any window or the jump list: they go by Arke's AppUserModelID, and a window pinned to
     // the taskbar starts a plain Arke, not this process's command line (#589).
     platform::sys::take_taskbar_identity();
@@ -586,6 +590,8 @@ fn app_main(mut args: Args) {
             },
         );
         frame_probe::init();
+        #[cfg(target_os = "macos")]
+        frame_probe::start_macos_trace(cx);
         // Settings load in the background; benchmarks neither read nor write, so test folders don't
         // land in Recent.
         let store = settings::SettingsStore::init(
