@@ -468,10 +468,10 @@ pub(crate) enum ShellError {
 }
 
 impl ShellError {
-    pub(crate) fn read_only() -> Self {
+    pub(crate) fn file_operation_unavailable() -> Self {
         std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            t!("fail.read_only", name = "Arke").into_owned(),
+            t!("ops.unavailable").into_owned(),
         )
         .into()
     }
@@ -1243,9 +1243,18 @@ pub(crate) trait Shell: Send + Sync + 'static {
         owner: Option<WindowRef>,
         progress: &std::sync::Arc<OpProgress>,
     ) -> (Result<OpOutcome, ShellError>, Option<Undo>);
-    /// Whether this backend supports file mutations, including Arke's archive commands.
+    /// Whether composite file workflows and archive mutations are supported.
     fn can_modify_files(&self) -> bool {
         true
+    }
+    /// Whether a single item can be renamed, including the inline editor after creation.
+    fn can_rename(&self) -> bool {
+        self.can_modify_files()
+    }
+    /// Whether the backend implements this operation kind. This check must ignore the paths.
+    /// Path-specific restrictions are handled by `refuses` on a worker.
+    fn supports_file_op(&self, _op: &FileOp) -> bool {
+        self.can_modify_files()
     }
     /// Why `op` can't be done at all where its items are, said before anything is asked or done:
     /// a phone or other device that doesn't allow it (#737). `None` when nothing stands in the

@@ -86,6 +86,7 @@ impl Command {
         match self.id {
             "go_to_folder" => &["win-t"],
             "new_window" => &["win-n"],
+            "new_folder" => &["win-shift-n"],
             "close_tab" => &["win-w"],
             "reopen_closed_tab" => &["win-shift-t"],
             "go_up" => &["win-up"],

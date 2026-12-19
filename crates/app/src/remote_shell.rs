@@ -1783,6 +1783,12 @@ impl Shell for RemoteShell {
     fn can_modify_files(&self) -> bool {
         self.inner.can_modify_files()
     }
+    fn can_rename(&self) -> bool {
+        self.inner.can_rename()
+    }
+    fn supports_file_op(&self, op: &FileOp) -> bool {
+        self.inner.supports_file_op(op)
+    }
     fn refuses(&self, op: &FileOp) -> Option<ShellError> {
         // A phone's paths are off the disk and remote; what the system has, it answers for.
         if !Self::touches(op, |path| off_disk(path) && remote(path).is_some()) {

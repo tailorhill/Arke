@@ -2444,6 +2444,10 @@ const HANDED_ON_UNASKED: &[(&str, &str)] = &[
         "opens_with_arke",
         "by the type in its name: the system sees no path",
     ),
+    (
+        "supports_file_op",
+        "by operation kind only: paths are ignored and no file system call is made",
+    ),
     ("remove_recent_file", "an entry of the system's own list"),
     (
         "run_program",

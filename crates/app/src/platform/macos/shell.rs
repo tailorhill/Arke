@@ -1,4 +1,4 @@
-//! Local places and metadata for the read-only macOS browser.
+//! Local places, metadata and file operations for the macOS browser.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use crate::shell::{
     RecycledItem, SettledOp, Shell, ShellError, ShellMenu, Undo, WindowRef,
 };
 
-/// The macOS shell's local browsing subset.
+/// The macOS shell's local browsing and file naming operations.
 #[derive(Default)]
 pub(crate) struct SystemShell;
 
@@ -111,25 +111,42 @@ impl Shell for SystemShell {
         })
     }
 
-    fn file_op(&self, _op: &FileOp, _owner: Option<WindowRef>) -> Result<OpOutcome, ShellError> {
-        Err(ShellError::read_only())
+    fn file_op(&self, op: &FileOp, _owner: Option<WindowRef>) -> Result<OpOutcome, ShellError> {
+        run_file_op(op, &OpProgress::default())
+    }
+
+    fn file_op_tracked(
+        &self,
+        op: &FileOp,
+        _owner: Option<WindowRef>,
+        progress: &Arc<OpProgress>,
+    ) -> (Result<OpOutcome, ShellError>, Option<Undo>) {
+        (run_file_op(op, progress), None)
     }
 
     fn file_op_settled(
         &self,
-        _op: &SettledOp,
-        _owner: Option<WindowRef>,
-        _progress: &Arc<OpProgress>,
+        op: &SettledOp,
+        owner: Option<WindowRef>,
+        progress: &Arc<OpProgress>,
     ) -> (Result<OpOutcome, ShellError>, Option<Undo>) {
-        (Err(ShellError::read_only()), None)
+        self.file_op_tracked(&op.op, owner, progress)
     }
 
-    fn refuses(&self, _op: &FileOp) -> Option<ShellError> {
-        Some(ShellError::read_only())
+    fn refuses(&self, op: &FileOp) -> Option<ShellError> {
+        (!self.supports_file_op(op)).then(ShellError::file_operation_unavailable)
     }
 
     fn can_modify_files(&self) -> bool {
         false
+    }
+
+    fn can_rename(&self) -> bool {
+        true
+    }
+
+    fn supports_file_op(&self, op: &FileOp) -> bool {
+        macos::file_ops::supports(op)
     }
 
     fn set_clipboard_files(&self, _files: &ClipboardFiles) -> Result<u32, ShellError> {
@@ -209,6 +226,19 @@ impl Shell for SystemShell {
     fn decode_ansi(&self, bytes: &[u8]) -> String {
         String::from_utf8_lossy(bytes).into_owned()
     }
+}
+
+fn run_file_op(op: &FileOp, progress: &OpProgress) -> Result<OpOutcome, ShellError> {
+    debug_assert!(
+        !arke_core::fs::is_ui_thread(),
+        "file operations must not run on the UI thread"
+    );
+    macos::file_ops::run(op, progress).map_err(|error| match error {
+        arke_platform::error::PlatformError::Unsupported => {
+            ShellError::file_operation_unavailable()
+        }
+        other => other.into(),
+    })
 }
 
 fn unavailable() -> ShellError {

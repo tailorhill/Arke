@@ -42,7 +42,11 @@ fn background_menu_new_text_file_and_more_options(cx: &mut TestAppContext) {
             .open
             .as_ref()
             .and_then(|m| m.shortcut_at(1, 0))),
-        Some("Ctrl+Shift+N"),
+        Some(if cfg!(target_os = "macos") {
+            "Cmd+Shift+N"
+        } else {
+            "Ctrl+Shift+N"
+        }),
         "the shortcut stays on New folder"
     );
     cx.simulate_keystrokes("left");

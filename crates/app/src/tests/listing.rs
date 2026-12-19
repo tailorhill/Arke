@@ -4,7 +4,7 @@ use super::*;
 
 #[cfg(target_os = "macos")]
 #[gpui::test]
-fn macos_browses_fixture_with_the_read_only_shell(cx: &mut TestAppContext) {
+fn macos_browses_and_mutates_disposable_fixture(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let docs = root.join("docs");
@@ -17,10 +17,6 @@ fn macos_browses_fixture_with_the_read_only_shell(cx: &mut TestAppContext) {
         shell: Arc::new(crate::platform::SystemShell),
         remotes: crate::remote_shell::test_remotes(),
     };
-    assert!(matches!(
-        services.shell.recycle_bin(&mut |_| true),
-        Err(ShellError::Unsupported)
-    ));
     let (view, cx) = setup_pane_services(cx, services, root.to_path_buf());
     wait_until(cx, &view, "list fixture", loaded(root.to_str().unwrap()));
     assert_eq!(view.update(cx, |v, _| names(v)), ["docs", "測試.txt"]);
@@ -37,12 +33,109 @@ fn macos_browses_fixture_with_the_read_only_shell(cx: &mut TestAppContext) {
         ["docs", "測試.txt"]
     );
 
-    cx.dispatch_action(crate::explorer::NewFolder);
-    assert_eq!(
-        view.update(cx, |v, _| v.error.clone()),
-        Some(ShellError::read_only().to_string())
-    );
-    assert_eq!(std::fs::read_dir(root).unwrap().count(), 3);
+    cx.simulate_keystrokes("cmd-shift-n");
+    wait_until_ticking(cx, &view, "new folder enters rename mode", |v| {
+        v.renaming.is_some() || v.error.is_some()
+    });
+    view.update(cx, |v, _| assert!(v.renaming.is_some(), "{:?}", v.error));
+    cx.simulate_input("Project");
+    cx.simulate_keystrokes("enter");
+    wait_until_ticking(cx, &view, "renamed folder appears", |v| {
+        names(v) == ["docs", "Project", "測試.txt"]
+    });
+    assert!(root.join("Project").is_dir());
+
+    cx.simulate_keystrokes("end f2");
+    cx.simulate_input("renamed");
+    cx.simulate_keystrokes("enter");
+    wait_until_ticking(cx, &view, "renamed file appears", |v| {
+        names(v) == ["docs", "Project", "renamed.txt"]
+    });
+    assert_eq!(std::fs::read(root.join("renamed.txt")).unwrap(), b"text");
+    assert!(!root.join("測試.txt").exists());
+
+    right_click(&view, cx, None);
+    run_command(&view, cx, MenuCommand::NewTextFile);
+    wait_until_ticking(cx, &view, "new text file enters rename mode", |v| {
+        v.renaming.is_some() || v.error.is_some()
+    });
+    view.update(cx, |v, _| assert!(v.renaming.is_some(), "{:?}", v.error));
+    cx.simulate_input("draft");
+    cx.simulate_keystrokes("enter");
+    wait_until_ticking(cx, &view, "new text file appears", |v| {
+        names(v).contains(&"draft.txt".to_owned())
+    });
+    assert!(std::fs::read(root.join("draft.txt")).unwrap().is_empty());
+
+    // The destination is absent from the visible list, so the file-operation worker owns
+    // detection of the collision and must preserve both files.
+    view.update(cx, |v, cx| {
+        v.run_op(
+            FileOp::Rename {
+                path: root.join("renamed.txt"),
+                new_name: ".hidden".into(),
+            },
+            crate::explorer::ops::OpFollowUp::default(),
+            cx,
+        );
+    });
+    wait_until_ticking(cx, &view, "rename collision is reported", |v| {
+        v.error.is_some()
+    });
+    assert_eq!(std::fs::read(root.join(".hidden")).unwrap(), b"private");
+    assert_eq!(std::fs::read(root.join("renamed.txt")).unwrap(), b"text");
+
+    // This composite command must reject the move before it creates a destination.
+    let before = std::fs::read_dir(root).unwrap().count();
+    view.update(cx, |v, _| v.error = None);
+    right_click(&view, cx, Some(0));
+    run_command(&view, cx, MenuCommand::MoveToNewFolder);
+    view.update(cx, |v, _| {
+        assert_eq!(
+            v.error.as_deref(),
+            Some(
+                ShellError::file_operation_unavailable()
+                    .to_string()
+                    .as_str()
+            )
+        );
+    });
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), before);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_shell_refuses_unported_file_operations() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let path = root.join("file");
+    let shell = crate::platform::SystemShell;
+    for op in [
+        FileOp::Copy {
+            sources: vec![path.clone()],
+            dest: root.join("dest"),
+        },
+        FileOp::Move {
+            sources: vec![path.clone()],
+            dest: root.join("dest"),
+        },
+        FileOp::Delete {
+            paths: vec![path.clone()],
+            recycle: true,
+        },
+        FileOp::RenameMany {
+            items: vec![(path, "renamed".into())],
+        },
+    ] {
+        assert!(matches!(
+            shell.refuses(&op),
+            Some(ShellError::Io(error)) if error.kind() == std::io::ErrorKind::Unsupported
+        ));
+    }
+    assert!(matches!(
+        shell.recycle_bin(&mut |_| true),
+        Err(ShellError::Unsupported)
+    ));
 }
 
 /// A permanently hung network share never blocks the UI: you can navigate elsewhere right away,

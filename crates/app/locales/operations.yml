@@ -616,6 +616,22 @@ ops.list_separator:
   it: ", "
   pl: ", "
   uk: ", "
+ops.unavailable:
+  en: This file operation is unavailable here.
+  zh-TW: 此處無法執行這項檔案操作。
+  zh-CN: 此处无法执行此文件操作。
+  de: Dieser Dateivorgang ist hier nicht verfügbar.
+  es: Esta operación de archivos no está disponible aquí.
+  pt-BR: Esta operação de arquivo não está disponível aqui.
+  ja: ここではこのファイル操作を実行できません。
+  ru: Эта операция с файлами здесь недоступна.
+  fr: Cette opération sur les fichiers n’est pas disponible ici.
+  ko: 여기에서는 이 파일 작업을 수행할 수 없습니다.
+  th: ไม่สามารถดำเนินการกับไฟล์นี้ได้ที่นี่
+  vi: Thao tác với tệp này không khả dụng tại đây.
+  it: Questa operazione sui file non è disponibile qui.
+  pl: Ta operacja na plikach jest tutaj niedostępna.
+  uk: Ця операція з файлами тут недоступна.
 fail.in_use_by:
   en: "“%{name}” is in use by %{apps}"
   zh-TW: "「%{name}」正由 %{apps} 使用中"

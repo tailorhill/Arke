@@ -1752,14 +1752,18 @@ fn external_copy(line: &str) -> Option<crate::external::Command> {
 }
 
 impl Explorer {
-    /// Rejects file changes before any prompts or writes when the browser is read-only.
+    /// Rejects workflows that need the full set of file operations before they make any changes.
     pub(super) fn refuse_file_changes(&mut self, cx: &mut Context<Self>) -> bool {
         if self.services.shell.can_modify_files() {
             return false;
         }
-        self.error = Some(ShellError::read_only().to_string());
-        cx.notify();
+        self.file_change_unavailable(cx);
         true
+    }
+
+    fn file_change_unavailable(&mut self, cx: &mut Context<Self>) {
+        self.error = Some(ShellError::file_operation_unavailable().to_string());
+        cx.notify();
     }
 
     /// Settings for a job thread. `transfer`: a copy or move the user started, which may go to
@@ -2565,6 +2569,9 @@ impl Explorer {
         } else {
             Vec::new()
         };
+        if !batch.is_empty() && self.refuse_file_changes(cx) {
+            return;
+        }
         self.start_rename(name, window, cx);
         if let Some(renaming) = self.renaming.as_mut() {
             renaming.batch = batch;
@@ -2588,7 +2595,8 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.refuse_file_changes(cx) {
+        if !self.services.shell.can_rename() {
+            self.file_change_unavailable(cx);
             return;
         }
         let Some(entry) = self
@@ -3724,7 +3732,10 @@ impl Explorer {
     }
 
     pub(crate) fn run_op(&mut self, op: FileOp, follow: OpFollowUp, cx: &mut Context<Self>) {
-        if self.refuse_file_changes(cx) {
+        if !self.services.shell.supports_file_op(&op)
+            || (follow.fill.is_some() && !self.services.shell.can_modify_files())
+        {
+            self.file_change_unavailable(cx);
             return;
         }
         let env = self.job_env(false, cx);

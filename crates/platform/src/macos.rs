@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use crate::types::FileDetails;
 
+pub mod file_ops;
+
 /// A mounted volume from the system's cached mount table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Volume {
