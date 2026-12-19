@@ -138,7 +138,9 @@ def run_trial(binary, folder, count, mode, root, timeout):
         for key in ('scroll_frames', 'rows_build_ms'):
             pairs = dict(item.split('=', 1) for item in values[key].split())
             if int(pairs['n']) == 0:
-                raise RuntimeError(f'{mode} reported no {key} samples')
+                # The grid renders tile rows, which do not record details-list row build times.
+                if mode != 'scroll-grid' or key != 'rows_build_ms':
+                    raise RuntimeError(f'{mode} reported no {key} samples')
             for field, value in pairs.items():
                 metrics[f'{key}_{field}'] = float(value)
         if metrics['scroll_frames_n'] > metrics['scroll_frame_limit']:

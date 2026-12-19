@@ -17,6 +17,10 @@ fn macos_browses_fixture_with_the_read_only_shell(cx: &mut TestAppContext) {
         shell: Arc::new(crate::platform::SystemShell),
         remotes: crate::remote_shell::test_remotes(),
     };
+    assert!(matches!(
+        services.shell.recycle_bin(&mut |_| true),
+        Err(ShellError::Unsupported)
+    ));
     let (view, cx) = setup_pane_services(cx, services, root.to_path_buf());
     wait_until(cx, &view, "list fixture", loaded(root.to_str().unwrap()));
     assert_eq!(view.update(cx, |v, _| names(v)), ["docs", "測試.txt"]);

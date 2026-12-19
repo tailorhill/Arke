@@ -10,7 +10,7 @@ use rust_i18n::t;
 use super::sys::{on_local_volume, refresh_volumes, unix_seconds};
 use crate::shell::{
     ClipboardFiles, FileDetails, FileOp, KnownFolder, OpOutcome, OpProgress, Place, PlaceKind,
-    SettledOp, Shell, ShellError, ShellMenu, Undo, WindowRef,
+    RecycledItem, SettledOp, Shell, ShellError, ShellMenu, Undo, WindowRef,
 };
 
 /// The macOS shell's local browsing subset.
@@ -160,6 +160,13 @@ impl Shell for SystemShell {
 
     fn has_recycle_bin(&self, _path: &Path) -> bool {
         false
+    }
+
+    fn recycle_bin(
+        &self,
+        _found: &mut dyn FnMut(Vec<RecycledItem>) -> bool,
+    ) -> Result<(), ShellError> {
+        Err(ShellError::Unsupported)
     }
 
     fn file_icon(&self, _path: &Path, _size: u32) -> Option<arke_core::thumbs::Thumbnail> {

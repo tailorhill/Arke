@@ -182,7 +182,12 @@ fn ctrl_shift_p_searches_commands_and_enter_runs_one(cx: &mut TestAppContext) {
         Some(&t!("cmd.close_tab").into_owned())
     );
     let shown = palette_entity.update(cx, |p, _| p.row_shortcuts());
-    assert_eq!(shown.first(), Some(&Some("Ctrl+W".to_owned())));
+    let close_key = if cfg!(target_os = "macos") {
+        "Cmd+W"
+    } else {
+        "Ctrl+W"
+    };
+    assert_eq!(shown.first(), Some(&Some(close_key.to_owned())));
 
     // Enter runs it in the window: "New tab" opens a tab beside this one.
     cx.simulate_keystrokes("escape");
@@ -899,22 +904,22 @@ fn keys_of_text_boxes_keep_working_whatever_is_assigned(cx: &mut TestAppContext)
 #[test]
 fn only_changes_are_stored_and_a_default_is_not_a_change() {
     let mut overrides = Overrides::new();
-    crate::commands::assign(&mut overrides, "go_up", "ctrl-shift-u", false);
+    crate::commands::assign(&mut overrides, "focus_search", "ctrl-shift-u", false);
     assert_eq!(overrides.len(), 1);
     // Back to the default: nothing left to store.
-    crate::commands::assign(&mut overrides, "go_up", "alt-up", false);
+    crate::commands::assign(&mut overrides, "focus_search", "ctrl-shift-f", false);
     assert!(overrides.is_empty());
 
     // A swap changes both commands; swapping back leaves nothing.
-    crate::commands::assign(&mut overrides, "go_up", "ctrl-t", true);
-    assert_eq!(overrides["go_up"], ["ctrl-t"]);
-    assert_eq!(overrides["go_to_folder"], ["alt-up"]);
-    crate::commands::assign(&mut overrides, "go_up", "alt-up", true);
+    crate::commands::assign(&mut overrides, "focus_search", "ctrl-shift-p", true);
+    assert_eq!(overrides["focus_search"], ["ctrl-shift-p"]);
+    assert_eq!(overrides["command_palette"], ["ctrl-shift-f"]);
+    crate::commands::assign(&mut overrides, "focus_search", "ctrl-shift-f", true);
     assert!(overrides.is_empty(), "{overrides:?}");
 
     // A command with two keys loses only the one that was taken.
-    crate::commands::assign(&mut overrides, "go_up", "ctrl-w", true);
-    assert_eq!(overrides["close_tab"], ["ctrl-f4", "alt-up"]);
+    crate::commands::assign(&mut overrides, "focus_search", "ctrl-d", true);
+    assert_eq!(overrides["delete"], ["delete", "ctrl-shift-f"]);
 }
 
 #[test]
