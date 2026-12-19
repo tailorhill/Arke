@@ -109,7 +109,119 @@ Include compile/check/fmt/clippy and relevant nextest tests on a real arm64 Mac;
 
 Check permission denials, nonexistent/disappearing files, long paths, Unicode normalization and case variants (case-sensitive and case-insensitive volumes if available), symlinks and loops, aliases, packages, empty folders, resource forks/xattrs/ACLs/timestamps and sparse files, no-clobber conflicts, full disk simulation, interrupted operations, cross-volume moves, removable/network volumes, offline servers, search event loss/rename/unmount and stale callbacks. UI must remain responsive if a folder, network endpoint or thumbnail worker stalls. Validate against native API restrictions.
 
+## First native verification
+
+`file` and `lipo -archs` reported a single arm64 Mach-O slice on the physical Mac. `vtool -show-build`
+reported macOS 12.0 as the minimum and SDK 27.3. The first release launch drew the listing without
+text. Enabling GPUI's macOS `font-kit` feature restored Core Text rendering. In the next optimized
+build, a disposable fixture opened in the native window with seven visible entries and one hidden.
+Manual checks covered folder and symlink navigation, Back, selection, reverse name sort, Unicode
+name search, visibility of the dotfile, an `Access denied` message, refusal to create a folder, and
+clean shutdown after closing the final tab. The disposable app bundle used for window inspection
+was only a test launcher.
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --offline --locked --target aarch64-apple-darwin -p arke-app --all-targets \
+  --features gpui_platform/runtime_shaders -- -D warnings
+cargo clippy --offline --locked --target aarch64-apple-darwin -p arke-core -p arke-platform \
+  --all-targets -- -D warnings
+cargo test --offline --locked --target aarch64-apple-darwin -p arke-app --lib \
+  --features gpui_platform/runtime_shaders -- macos_browses_fixture source_checks tests_commands \
+  bench_list::tests volume_lookup the_hidden_hint_names_the_key_it_has_now --test-threads=4
+cargo test --offline --locked --target aarch64-apple-darwin -p arke-core -p arke-platform \
+  --lib macos_
+cargo test --offline --locked --target aarch64-apple-darwin -p arke-platform --lib
+cargo test --offline --locked --target aarch64-apple-darwin -p arke-core --lib \
+  service::tests::real_fs_ --test-threads=1
+cargo check --offline --locked --target x86_64-pc-windows-msvc -p arke-core
+```
+
+Formatting and strict Clippy passed. The focused app run passed 50 tests and skipped five
+Windows-path tests. The macOS core/platform filter passed six tests. The platform suite passed 38
+with six ignored. Both live FSEvents tests passed outside the command sandbox, which blocks the
+FSEvents service. Windows core cross-check passed. Adding `-p arke-platform` to that Windows check
+stopped at a C dependency because the Windows SDK headers were unavailable. The fork had no CI
+run for the local branch revision.
+
+The broad app run passed 1,816 tests, failed 83 and skipped 736 before the final hidden-key hint
+test correction. Failures included sandbox-denied loopback tests, tests for unavailable platform
+features, and unclassified cases. The serial core run passed 547, failed three and skipped 163,
+with two live watcher tests run separately outside the sandbox. The core failures were the archive
+case-collision test on case-insensitive APFS and two type-name tests that passed in fresh processes.
+The optional `arke-indexd` and video host were outside the macOS browse build. Windows/Linux CI
+still needs to run on the change.
+
+## First benchmark on physical Apple Silicon
+
+```bash
+cargo build --offline --locked --release -p arke-app --bin arke --target aarch64-apple-darwin \
+  --features gpui_platform/runtime_shaders
+python3 tools/bench-macos.py target/aarch64-apple-darwin/release/arke \
+  --modes list startup scroll scroll-grid
+```
+
+The runner creates deterministic 10,000- and 100,000-file fixtures under the system temporary
+directory. It uses four filename patterns and small text files, with 1% synthetic 32×24 PNGs. Each
+workload warms up once before ten measured trials, with a fresh process for every trial. Filesystem
+and Metal driver caches stay warm. The runtime shader path still compiles Metal shaders when the
+process starts. The harness requires an exact listing count in each run and isolates application
+state per trial.
+
+GUI timings use Arke's GPUI draw callbacks. Display presentation and time to first interactive
+input require a separate measurement. The scroll modes collect 300 intervals at 30 list rows or
+two grid rows per step. The list records row-build timing and the grid records frame intervals.
+Headless `list` measures a direct enumeration and sort, then runs the shared `DirService` eleven
+times in the same process. Its per-process service medians are summarized across the measured
+processes. Peak process RSS comes from Darwin `wait4`.
+
+2026-12-19, revision `9505f947`. MacBook Pro `Mac15,10`, Apple M3 Max with 14 CPU cores and 36 GB
+RAM, macOS 27.2.1 (26B131), Xcode and SDK 27.3, Rust 1.100.0 and GPUI 0.3.14. The fixtures ran on
+internal case-insensitive APFS with 30.33 GiB free and initial load averages of 9.26 / 12.38 / 12.93.
+AC power was reported in power mode 0 with the battery discharging. No thermal or performance
+warning was recorded before the runs. Fixture totals were 355,800 and 3,558,000 bytes respectively.
+
+Each cell shows median / p95 across ten trials. The list peak is for the process covering all
+eleven service repetitions. GUI startup peak includes GPUI initialization and the completed listing.
+
+| Files | Direct list + sort (ms) | DirService first entries (ms) | DirService complete (ms) | Headless peak RSS (MiB) |
+|---:|---:|---:|---:|---:|
+| 10,000 | 20.65 / 21.30 | 20.15 / 22.20 | 20.15 / 22.20 | 12.39 / 15.20 |
+| 100,000 | 223.90 / 263.60 | 227.30 / 237.20 | 227.30 / 279.80 | 165.02 / 165.11 |
+
+| Files | Process to first frame (ms) | Process to first displayed entries (ms) | Process to complete listing (ms) | Startup peak RSS (MiB) |
+|---:|---:|---:|---:|---:|
+| 10,000 | 146.83 / 158.60 | 220.20 / 233.72 | 220.20 / 233.72 | 110.45 / 111.22 |
+| 100,000 | 145.71 / 155.94 | 381.94 / 400.44 | 440.24 / 450.44 | 137.40 / 137.75 |
+
+The scroll columns for p50, p95 and p99 give medians of the trial percentiles. The long-interval
+count and worst interval use all recorded samples.
+
+| Workload | Files | Frame interval p50 / p95 / p99 (ms) | Intervals over 33.4 ms | Worst interval (ms) | Peak RSS median / p95 (MiB) |
+|---|---:|---:|---:|---:|---:|
+| Details list | 10,000 | 8.33 / 8.44 / 8.52 | 0 of 3,000 | 17.83 | 112.77 / 113.28 |
+| Details list | 100,000 | 8.33 / 8.46 / 9.02 | 0 of 3,000 | 10.32 | 138.85 / 139.12 |
+| Large-icon grid | 10,000 | 8.33 / 8.46 / 8.56 | 3 of 3,000 | 7,734.38 | 111.66 / 112.50 |
+| Large-icon grid | 100,000 | 8.34 / 21.44 / 33.59 | 325 of 3,000 | 21,789.56 | 138.27 / 139.12 |
+
+The original grid run produced frame intervals but the runner incorrectly required details-list
+row-build samples. After correcting that expectation, `--modes scroll-grid` was rerun on the same
+binary. The 10k rerun recorded multi-second intervals in trials 1 and 3. No image thumbnails were
+reported loaded in the grid, so these runs measure scrolling with generic icons.
+
+The first corrected 100k grid run finished four trials before trial 5 hit the 60-second timeout.
+Those 1,200 recorded intervals had a worst case of 8.59 ms. A separate
+`--counts 100000 --modes scroll-grid` repeat completed all ten trials and is the 100k grid row in
+the table. The first corrected run started at 7.01 / 10.74 / 12.23 load with 30.40 GiB free. The
+repeat started at 5.27 / 8.39 / 11.00 load with 29.81 GiB free. A process sample after the longest
+pause in the repeat showed resumed Metal display-link callbacks, GPUI draws and normal exit. The
+pinned GPUI backend stops the display link when AppKit reports the window occluded. Window visibility
+during the pauses was unrecorded, so the cause of the pauses and the earlier timeout remains open.
+The next performance step is to capture window visibility, display-link callbacks and main-thread
+traces during a pause.
+
 ## Status log
 
 - 2026-12-19 — Fork and Apple Silicon branch initialized. Repository architecture/readiness inspected and planning docs added. No native build, functional port, performance results, or release yet.
 - 2026-12-19 — The initial `cargo check -p arke-app --target aarch64-apple-darwin` reached the upstream Windows-only build guard. `ARKE_UNPORTED=1` then reached GPUI's Metal shader build and failed because `xcrun metal` reported a missing Metal Toolchain. Xcode downloaded the component, but `xcrun metal` still reported it missing and Xcode rejected importing the raw asset. `cargo check --offline -p arke-app --target aarch64-apple-darwin --features gpui_platform/runtime_shaders` reached a successful native check without the probe.
+- 2026-12-19 — `9505f947` added the native local browser and repeatable fixtures. Verified the physical ARM64 launch, read-only M1 workflow and the first listing, startup and scroll measurements. `4febcca4` made the unsupported Trash listing explicit and corrected the fixture runner's expectations for grid metrics.

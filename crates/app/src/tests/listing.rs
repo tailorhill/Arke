@@ -1829,12 +1829,20 @@ fn the_hidden_hint_names_the_key_it_has_now(cx: &mut TestAppContext) {
     };
 
     let by_default = status(cx);
-    assert!(by_default.contains("1 hidden (Ctrl+H"), "{by_default}");
+    let default_key = if cfg!(target_os = "macos") {
+        "Cmd+Shift+."
+    } else {
+        "Ctrl+H"
+    };
+    assert!(
+        by_default.contains(&format!("1 hidden ({default_key}")),
+        "{by_default}"
+    );
 
     rebind(cx, &["ctrl-alt-h"]);
     let moved = status(cx);
     assert!(
-        moved.contains("Ctrl+Alt+H") && !moved.contains("Ctrl+H"),
+        moved.contains("Ctrl+Alt+H") && !moved.contains(default_key),
         "the key it has now: {moved}"
     );
 
